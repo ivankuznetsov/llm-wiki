@@ -10,7 +10,7 @@ Create a self-maintaining project wiki under `wiki/` for the current repository.
 ## Preconditions
 
 - The current directory must be inside a git repository.
-- QMD is optional. Use it when available; otherwise fall back to `rg`.
+- QMD is optional but recommended. Use it when available; when missing, suggest installing it before falling back to `rg`.
 - Merge existing agent settings and instructions. Do not overwrite existing config files blindly.
 
 ## Step 1: Detect Project Shape
@@ -144,6 +144,8 @@ Query protocol:
 
 If this is Claude Code and `.claude/settings.json` exists or the user wants hooks, merge a `SessionStart` hook that prints `wiki/index.md` and recent `wiki/log.md`. Never overwrite unrelated settings.
 
+Check whether QMD is installed with `command -v qmd`.
+
 If QMD is installed:
 
 ```bash
@@ -151,7 +153,15 @@ qmd collection add wiki/ --name "$(basename "$(git rev-parse --show-toplevel)")"
 qmd embed
 ```
 
-If QMD is not installed, skip indexing and report that `rg` fallback is available.
+If QMD is not installed, do not install it automatically. Tell the user QMD is optional but recommended for semantic wiki search, then suggest:
+
+```bash
+npm install -g @tobilu/qmd
+# or
+bun install -g @tobilu/qmd
+```
+
+Mention that the first `qmd embed` may download local models. Ask whether they want to install QMD now or continue with the `rg` fallback for this bootstrap. If they continue without QMD, skip indexing and report that `rg` fallback is available.
 
 ## Step 7: Report
 

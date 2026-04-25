@@ -112,7 +112,7 @@ This keeps plans grounded in what already happened instead of rediscovering the 
 
 ## QMD
 
-QMD is preferred for semantic and lexical search, but it is optional. The workflows fall back to the `qmd` CLI when MCP tools are unavailable, and then to `rg` over `wiki/` and `~/wikis/master/wiki/` when QMD is unavailable.
+QMD is preferred for semantic and lexical search, but it is optional. During bootstrap, `llm-wiki` checks for `qmd`; if it is missing, it suggests installing it with `npm install -g @tobilu/qmd` or `bun install -g @tobilu/qmd`, then lets you either install QMD or continue with the `rg` fallback. The workflows fall back to the `qmd` CLI when MCP tools are unavailable, and then to `rg` over `wiki/` and `~/wikis/master/wiki/` when QMD is unavailable.
 
 ## Compound Engineering
 
