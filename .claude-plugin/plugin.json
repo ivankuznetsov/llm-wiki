@@ -1,6 +1,6 @@
 {
   "name": "llm-wiki",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "Bootstrap and query LLM-maintained project wikis before planning or implementation.",
   "author": {
     "name": "ivankuznetsov",
@@ -16,6 +16,8 @@
     "planning",
     "agent-workflow",
     "claude-code",
-    "codex"
+    "codex",
+    "pi",
+    "pi-package"
   ]
 }
