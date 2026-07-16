@@ -4,6 +4,31 @@ All notable changes to **llm-wiki** are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- Post-commit refreshes now coalesce relevant source commits through a queue in
+  the shared Git directory and write only in a disposable worktree on the local
+  `llm-wiki/refresh` branch. The committing checkout and primary checkout are
+  read-only inputs, even when either one already contains unrelated changes.
+- QMD cache and refresh logs now live under the shared Git directory instead of
+  a project checkout.
+
+### Fixed
+
+- Failed agents, non-wiki writes, compilation failures, and commit failures now
+  discard the managed worktree while retaining queued commits for retry, so no
+  partial wiki refresh can leave a user checkout dirty.
+- A busy refresh lock no longer drops the triggering commit. The commit is
+  queued before lock acquisition and a later worker drains it.
+- Successful batches now atomically update one source-SHA receipt ref per queued
+  commit (with commit-message trailers when wiki bytes changed), so crashes
+  before queue deletion cannot replay either changed or no-op model runs.
+- Refresh serialization now uses an ownership-checked compare-and-swap Git ref.
+  Stale replacement has a single winner, cleanup can release only its own lock,
+  and PID reuse is rejected through a recorded process-start identity.
+
 ## [0.1.9] - 2026-06-18
 
 Worktree-safe wiki maintenance and a single shared changelog compiler. The

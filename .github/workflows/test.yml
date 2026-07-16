@@ -1,0 +1,26 @@
+name: LLM Wiki plugin
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "templates/**"
+      - "test/**"
+      - ".github/workflows/test.yml"
+  pull_request:
+    paths:
+      - "templates/**"
+      - "test/**"
+      - ".github/workflows/test.yml"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate scripts
+        run: |
+          bash -n templates/post-commit-refresh.sh
+          bash -n templates/compile-log.sh
+      - name: Exercise transactional post-commit refresh
+        run: bash test/post-commit-refresh-test.sh
