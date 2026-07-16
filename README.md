@@ -148,6 +148,14 @@ Only one agent owns scheduled refresh automation and post-commit wiki maintenanc
 - Pi headless automation uses `pi -p --no-session --tools read,bash,edit,write,grep,find,ls ...`
 - All automation paths search the project wiki and any detected main cross-project wiki.
 - Scheduler and post-commit entries use managed markers and stable project slugs so repeated bootstraps do not create duplicate refresh jobs.
+- Post-commit maintenance never writes into a user checkout. Relevant commits
+  are coalesced in the shared Git directory and refreshed transactionally on the
+  local `llm-wiki/refresh` branch through a disposable managed worktree. Failed
+  refreshes keep their queue entries for retry and discard generated work.
+  Atomic source-SHA receipt refs make changed and no-op acknowledgement replay-safe, and
+  a compare-and-swap Git ref makes stale-lock replacement single-winner.
+- The refresh branch is intentionally local and is never pushed automatically;
+  operators can inspect, merge, or open a PR from it on their normal schedule.
 
 ## Update Status
 
