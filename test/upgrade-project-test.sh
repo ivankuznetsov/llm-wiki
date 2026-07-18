@@ -180,7 +180,7 @@ Keep this entry.
 MARKDOWN
   cat >"$fixture/.git/hooks/post-commit" <<'HOOK'
 #!/usr/bin/env bash
-echo user-hook
+echo user-hook >/dev/null
 HOOK
   chmod +x "$fixture/.git/hooks/post-commit"
 }
@@ -317,8 +317,9 @@ grep -Fq 'echo keep-before' "$duplicate_hook/.git/hooks/post-commit"
 grep -Fq 'echo keep-between' "$duplicate_hook/.git/hooks/post-commit"
 grep -Fq 'echo keep-after' "$duplicate_hook/.git/hooks/post-commit"
 
-# Missing config is recoverable only when legacy managed scripts identify one
-# unambiguous owner. Check mode reports the migration without creating config.
+# Missing config is recoverable when legacy managed scripts or the latest valid
+# historical config identify one unambiguous owner. Check mode reports the
+# migration without creating config.
 for owner in codex claude pi; do
   legacy="$tmp/legacy-$owner"
   prepare_fixture "$legacy" no
@@ -343,6 +344,41 @@ for owner in codex claude pi; do
   grep -Fq "\"created_by\": \"$owner\"" "$legacy/.llm-wiki/config.json"
 done
 
+historical="$tmp/historical-config"
+prepare_fixture "$historical" no
+git -C "$historical" config user.email test@example.invalid
+git -C "$historical" config user.name test
+write_fixture_config "$historical" codex
+git -C "$historical" add -A
+HIVE_SKIP_LLM_WIKI_POST_COMMIT=1 git -C "$historical" commit -qm 'chore: bootstrap wiki' >/dev/null
+git -C "$historical" rm -q .llm-wiki/config.json
+HIVE_SKIP_LLM_WIKI_POST_COMMIT=1 git -C "$historical" commit -qm 'chore: make wiki config local' >/dev/null
+write_fixture_config "$historical" unsupported
+git -C "$historical" add .llm-wiki/config.json
+GIT_AUTHOR_DATE='2030-01-01T00:00:00Z' GIT_COMMITTER_DATE='2030-01-01T00:00:00Z' \
+  HIVE_SKIP_LLM_WIKI_POST_COMMIT=1 git -C "$historical" commit -qm 'test: newer invalid owner' >/dev/null
+git -C "$historical" rm -q .llm-wiki/config.json
+GIT_AUTHOR_DATE='2030-01-02T00:00:00Z' GIT_COMMITTER_DATE='2030-01-02T00:00:00Z' \
+  HIVE_SKIP_LLM_WIKI_POST_COMMIT=1 git -C "$historical" commit -qm 'test: remove invalid owner' >/dev/null
+git -C "$historical" checkout -qb unrelated-owner
+write_fixture_config "$historical" claude
+git -C "$historical" add .llm-wiki/config.json
+GIT_AUTHOR_DATE='2031-01-01T00:00:00Z' GIT_COMMITTER_DATE='2031-01-01T00:00:00Z' \
+  HIVE_SKIP_LLM_WIKI_POST_COMMIT=1 git -C "$historical" commit -qm 'test: unrelated branch owner' >/dev/null
+git -C "$historical" checkout -q main
+cp "$plugin_root/templates/post-commit-refresh.sh" \
+  "$historical/.llm-wiki/post-commit-refresh.sh"
+set +e
+historical_output="$($upgrade --check --project "$historical" 2>&1)"
+historical_status=$?
+set -e
+test "$historical_status" -eq 10
+printf '%s\n' "$historical_output" | \
+  grep -Fq '.llm-wiki/config.json (inferred owner: codex)'
+test ! -e "$historical/.llm-wiki/config.json"
+"$upgrade" --project "$historical" >/dev/null
+grep -Fq '"headless_agent": "codex"' "$historical/.llm-wiki/config.json"
+
 for ambiguity in zero multiple; do
   legacy="$tmp/legacy-$ambiguity"
   prepare_fixture "$legacy" no
@@ -356,7 +392,7 @@ for ambiguity in zero multiple; do
   ambiguity_status=$?
   set -e
   test "$ambiguity_status" -ne 0
-  printf '%s\n' "$ambiguity_output" | grep -Eq '(no headless owner command|multiple headless owners)'
+  printf '%s\n' "$ambiguity_output" | grep -Eq '(no headless owner|multiple headless owners)'
   test "$(fixture_state "$legacy")" = "$state_before"
 done
 

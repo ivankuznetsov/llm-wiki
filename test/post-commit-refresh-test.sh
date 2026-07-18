@@ -69,7 +69,8 @@ fi
 
 # A crash after the refresh commit but before queue acknowledgement can leave
 # the source file behind. The commit receipt must drain that replay without a
-# second agent run or refresh commit.
+# second agent run or refresh commit, and an explicit recovery must close an
+# already-open circuit when no quarantined records remain.
 refresh_head="$(git -C "$main" rev-parse llm-wiki/refresh)"
 printf '%s\t%s\n%s\n' "$feature_head_before" feature bin/tool.sh \
   >"$common/llm-wiki/pending/$feature_head_before"
@@ -77,12 +78,16 @@ replay_marker="$tmp/replay-agent-ran"
 replay_stub="$tmp/replay-refresh.sh"
 printf '#!/usr/bin/env bash\ntouch %q\nexit 19\n' "$replay_marker" >"$replay_stub"
 chmod +x "$replay_stub"
+printf '2\n' >"$common/llm-wiki/consecutive-failures"
+printf '2\n' >"$common/llm-wiki/refresh-disabled"
 PATH=/usr/bin:/bin \
 LLM_WIKI_REFRESH_CMD="$replay_stub" \
 LLM_WIKI_LOCK_WAIT_SECONDS=5 \
-bash "$feature/.llm-wiki/post-commit-refresh.sh"
+bash "$feature/.llm-wiki/post-commit-refresh.sh" --retry-failed all
 test ! -e "$replay_marker"
 test ! -e "$common/llm-wiki/pending/$feature_head_before"
+test ! -e "$common/llm-wiki/consecutive-failures"
+test ! -e "$common/llm-wiki/refresh-disabled"
 test "$(git -C "$main" rev-parse llm-wiki/refresh)" = "$refresh_head"
 
 # A malformed lock owner must not wedge the queue permanently. The compare-and-
@@ -145,6 +150,9 @@ provider="${0##*/}"
 touch "${PROVIDER_RUN_DIR:?}/$provider.ran"
 printf '%s\n' "$PWD" >"$PROVIDER_RUN_DIR/$provider.pwd"
 printf '%s\n' "$@" >"$PROVIDER_RUN_DIR/$provider.args"
+if [ -f "$PROVIDER_REFRESH_ROOT/wiki/index.md" ]; then
+  cp "$PROVIDER_REFRESH_ROOT/wiki/index.md" "$PROVIDER_RUN_DIR/$provider.index-before"
+fi
 mkdir -p "${PROVIDER_REFRESH_ROOT:?}/wiki/log.d"
 printf '%s owner ran\n' "$provider" >"$PROVIDER_REFRESH_ROOT/wiki/log.d/provider.md"
 PROVIDER
@@ -163,7 +171,11 @@ for owner in codex claude pi; do
   cp "$script" "$provider_project/.llm-wiki/post-commit-refresh.sh"
   cp "$compile_script" "$provider_project/.llm-wiki/compile-log.sh"
   chmod +x "$provider_project/.llm-wiki/"*.sh
-  printf '.llm-wiki/config.json\n' >"$provider_project/.gitignore"
+  if [ "$owner" = pi ]; then
+    printf '.llm-wiki/config.json\n/wiki/\n' >"$provider_project/.gitignore"
+  else
+    printf '.llm-wiki/config.json\n' >"$provider_project/.gitignore"
+  fi
   printf '# wiki\n' >"$provider_project/wiki/index.md"
   printf '# initial\n' >"$provider_project/docs/guide.md"
   git -C "$provider_project" add -A
@@ -187,8 +199,13 @@ for owner in codex claude pi; do
 
   test -e "$provider_run_dir/$owner.ran"
   test "$(find "$provider_run_dir" -name '*.ran' -type f | wc -l)" -eq 1
+  grep -Fxq '# wiki' "$provider_run_dir/$owner.index-before"
   git -C "$provider_project" show "llm-wiki/refresh:wiki/log.d/provider.md" | \
     grep -Fxq "$owner owner ran"
+  if [ "$owner" = pi ]; then
+    git -C "$provider_project" show 'llm-wiki/refresh:wiki/index.md' | \
+      grep -Fxq '# wiki'
+  fi
   if git -C "$provider_project" cat-file -e \
     'llm-wiki/refresh:.llm-wiki/config.json' 2>/dev/null; then
     echo "ignored config leaked into refresh worktree for $owner" >&2
@@ -222,7 +239,220 @@ for owner in codex claude pi; do
       test "$(cat "$provider_run_dir/pi.pwd")" = "$provider_refresh"
       ;;
   esac
+
+  # Once the refresh branch has its own tracked wiki, a later local-only wiki
+  # snapshot must not replace that established branch state.
+  if [ "$owner" = pi ]; then
+    printf '# changed only in local checkout\n' >"$provider_project/wiki/index.md"
+    printf '# second trigger\n' >"$provider_project/docs/guide.md"
+    git -C "$provider_project" commit -qam 'docs: trigger established wiki refresh'
+    PATH="$provider_bin:/usr/bin:/bin" \
+    HOME="$tmp/home" \
+    PROVIDER_RUN_DIR="$provider_run_dir" \
+    PROVIDER_REFRESH_ROOT="$provider_refresh" \
+    LLM_WIKI_PI_TIMEOUT=5 \
+    LLM_WIKI_LOCK_WAIT_SECONDS=5 \
+    bash "$provider_project/.llm-wiki/post-commit-refresh.sh"
+    git -C "$provider_project" show 'llm-wiki/refresh:wiki/index.md' | \
+      grep -Fxq '# wiki'
+  fi
 done
+
+# A provider that writes an ignored file outside wiki/ must not receive a
+# source receipt or discard the queued source. A repository-wide circuit opens
+# after the second failed batch: later commits queue without invoking a
+# provider, and the explicit recovery command retries preserved sources.
+outside="$tmp/ignored-outside"
+outside_stub="$tmp/ignored-outside-refresh.sh"
+outside_runs="$tmp/ignored-outside-runs"
+mkdir -p "$outside/.llm-wiki" "$outside/wiki" "$outside/docs"
+git init -q -b main "$outside"
+git -C "$outside" config user.email test@example.invalid
+git -C "$outside" config user.name test
+git -C "$outside" config commit.gpgsign false
+cp "$script" "$outside/.llm-wiki/post-commit-refresh.sh"
+printf '/wiki/\n/.provider-cache\n' >"$outside/.gitignore"
+printf '# existing local wiki\n' >"$outside/wiki/index.md"
+printf '# initial\n' >"$outside/docs/guide.md"
+git -C "$outside" add -A
+git -C "$outside" commit -qm init
+printf '# trigger\n' >"$outside/docs/guide.md"
+git -C "$outside" commit -qam 'docs: trigger rejected refresh'
+cat >"$outside_stub" <<'OUTSIDE_PROVIDER'
+#!/usr/bin/env bash
+set -euo pipefail
+root="$1"
+printf 'run\n' >>"${OUTSIDE_RUNS:?}"
+mkdir -p "$root/wiki/log.d"
+printf 'generated\n' >"$root/wiki/log.d/generated.md"
+if [ "${OUTSIDE_SUCCEED:-0}" != 1 ]; then
+  printf 'ignored provider cache\n' >"$root/.provider-cache"
+fi
+OUTSIDE_PROVIDER
+chmod +x "$outside_stub"
+
+outside_common="$(git -C "$outside" rev-parse --path-format=absolute --git-common-dir)"
+outside_refresh="$outside_common/llm-wiki/refresh-worktree"
+outside_sha="$(git -C "$outside" rev-parse HEAD)"
+for _ in 1 2; do
+  PATH=/usr/bin:/bin \
+  OUTSIDE_RUNS="$outside_runs" \
+  LLM_WIKI_REFRESH_CMD="$outside_stub" \
+  LLM_WIKI_REFRESH_TIMEOUT=5 \
+  LLM_WIKI_LOCK_WAIT_SECONDS=5 \
+  bash "$outside/.llm-wiki/post-commit-refresh.sh"
+done
+test "$(wc -l <"$outside_runs")" -eq 2
+test ! -e "$outside_common/llm-wiki/pending/$outside_sha"
+test -e "$outside_common/llm-wiki/failed/$outside_sha"
+test -e "$outside_common/llm-wiki/refresh-disabled"
+test "$(cat "$outside_common/llm-wiki/consecutive-failures")" -eq 2
+if git -C "$outside" show-ref --verify --quiet "refs/llm-wiki/receipts/$outside_sha"; then
+  echo 'rejected ignored output received a source receipt' >&2
+  exit 1
+fi
+if git -C "$outside" cat-file -e \
+  'llm-wiki/refresh:wiki/log.d/generated.md' 2>/dev/null; then
+  echo 'rejected ignored output was committed' >&2
+  exit 1
+fi
+if git -C "$outside" worktree list --porcelain | \
+  grep -Fqx "worktree $outside_refresh"; then
+  echo 'rejected-output refresh worktree was not cleaned up' >&2
+  exit 1
+fi
+grep -Fq 'refresh attempted non-wiki change: .provider-cache' \
+  "$outside_common/llm-wiki/post-commit-refresh.log"
+grep -Fq 'automatic refresh disabled after 2 consecutive failed batch(es)' \
+  "$outside_common/llm-wiki/post-commit-refresh.log"
+
+# A new SHA must queue behind the open circuit without launching the provider.
+printf '# queued behind circuit\n' >"$outside/docs/guide.md"
+git -C "$outside" commit -qam 'docs: queue behind failed refresh circuit'
+outside_queued_sha="$(git -C "$outside" rev-parse HEAD)"
+PATH=/usr/bin:/bin \
+OUTSIDE_RUNS="$outside_runs" \
+LLM_WIKI_REFRESH_CMD="$outside_stub" \
+LLM_WIKI_REFRESH_TIMEOUT=5 \
+LLM_WIKI_LOCK_WAIT_SECONDS=5 \
+bash "$outside/.llm-wiki/post-commit-refresh.sh"
+test "$(wc -l <"$outside_runs")" -eq 2
+test -e "$outside_common/llm-wiki/pending/$outside_queued_sha"
+
+# A successful single-SHA recovery must leave the circuit open while another
+# quarantined record remains. Simulate a second previously quarantined source,
+# then recover it with the documented all-sources command.
+mv "$outside_common/llm-wiki/pending/$outside_queued_sha" \
+  "$outside_common/llm-wiki/failed/$outside_queued_sha"
+PATH=/usr/bin:/bin \
+OUTSIDE_RUNS="$outside_runs" \
+OUTSIDE_SUCCEED=1 \
+LLM_WIKI_REFRESH_CMD="$outside_stub" \
+LLM_WIKI_REFRESH_TIMEOUT=5 \
+LLM_WIKI_LOCK_WAIT_SECONDS=5 \
+bash "$outside/.llm-wiki/post-commit-refresh.sh" --retry-failed "$outside_sha"
+test "$(wc -l <"$outside_runs")" -eq 3
+test -e "$outside_common/llm-wiki/failed/$outside_queued_sha"
+test -e "$outside_common/llm-wiki/refresh-disabled"
+git -C "$outside" show-ref --verify --quiet "refs/llm-wiki/receipts/$outside_sha"
+if git -C "$outside" show-ref --verify --quiet \
+  "refs/llm-wiki/receipts/$outside_queued_sha"; then
+  echo 'unselected quarantined source received a receipt' >&2
+  exit 1
+fi
+
+PATH=/usr/bin:/bin \
+OUTSIDE_RUNS="$outside_runs" \
+OUTSIDE_SUCCEED=1 \
+LLM_WIKI_REFRESH_CMD="$outside_stub" \
+LLM_WIKI_REFRESH_TIMEOUT=5 \
+LLM_WIKI_LOCK_WAIT_SECONDS=5 \
+bash "$outside/.llm-wiki/post-commit-refresh.sh" --retry-failed all
+test "$(wc -l <"$outside_runs")" -eq 4
+test -z "$(find "$outside_common/llm-wiki/pending" -type f -print -quit)"
+test -z "$(find "$outside_common/llm-wiki/failed" -type f -print -quit)"
+test ! -e "$outside_common/llm-wiki/refresh-disabled"
+test ! -e "$outside_common/llm-wiki/consecutive-failures"
+git -C "$outside" show-ref --verify --quiet "refs/llm-wiki/receipts/$outside_queued_sha"
+git -C "$outside" show 'llm-wiki/refresh:wiki/log.d/generated.md' | \
+  grep -Fxq generated
+
+# A worker already waiting on the lock must re-check the repository circuit
+# after its predecessor opens it. This bounds concurrent hooks to the same
+# subscription budget as sequential hooks.
+concurrent="$tmp/concurrent-circuit"
+concurrent_stub="$tmp/concurrent-refresh.sh"
+concurrent_started="$tmp/concurrent-started"
+concurrent_release="$tmp/concurrent-release"
+concurrent_runs="$tmp/concurrent-runs"
+mkdir -p "$concurrent/.llm-wiki" "$concurrent/wiki" "$concurrent/docs"
+git init -q -b main "$concurrent"
+git -C "$concurrent" config user.email test@example.invalid
+git -C "$concurrent" config user.name test
+git -C "$concurrent" config commit.gpgsign false
+cp "$script" "$concurrent/.llm-wiki/post-commit-refresh.sh"
+printf '/.provider-cache\n' >"$concurrent/.gitignore"
+printf '# wiki\n' >"$concurrent/wiki/index.md"
+printf '# initial\n' >"$concurrent/docs/guide.md"
+git -C "$concurrent" add -A
+git -C "$concurrent" commit -qm init
+printf '# first trigger\n' >"$concurrent/docs/guide.md"
+git -C "$concurrent" commit -qam 'docs: first concurrent trigger'
+cat >"$concurrent_stub" <<'CONCURRENT_PROVIDER'
+#!/usr/bin/env bash
+set -euo pipefail
+root="$1"
+printf 'run\n' >>"${CONCURRENT_RUNS:?}"
+touch "${CONCURRENT_STARTED:?}"
+while [ ! -e "${CONCURRENT_RELEASE:?}" ]; do sleep 0.05; done
+mkdir -p "$root/wiki/log.d"
+printf 'generated\n' >"$root/wiki/log.d/concurrent.md"
+printf 'rejected\n' >"$root/.provider-cache"
+CONCURRENT_PROVIDER
+chmod +x "$concurrent_stub"
+
+concurrent_common="$(git -C "$concurrent" rev-parse --path-format=absolute --git-common-dir)"
+PATH=/usr/bin:/bin \
+CONCURRENT_RUNS="$concurrent_runs" \
+CONCURRENT_STARTED="$concurrent_started" \
+CONCURRENT_RELEASE="$concurrent_release" \
+LLM_WIKI_REFRESH_CMD="$concurrent_stub" \
+LLM_WIKI_REFRESH_TIMEOUT=5 \
+LLM_WIKI_MAX_REFRESH_ATTEMPTS=1 \
+LLM_WIKI_LOCK_WAIT_SECONDS=5 \
+bash "$concurrent/.llm-wiki/post-commit-refresh.sh" &
+concurrent_first_pid=$!
+for _ in {1..100}; do
+  [ -e "$concurrent_started" ] && break
+  sleep 0.05
+done
+test -e "$concurrent_started"
+
+printf '# second trigger\n' >"$concurrent/docs/guide.md"
+git -C "$concurrent" commit -qam 'docs: second concurrent trigger'
+concurrent_second_sha="$(git -C "$concurrent" rev-parse HEAD)"
+PATH=/usr/bin:/bin \
+CONCURRENT_RUNS="$concurrent_runs" \
+CONCURRENT_STARTED="$concurrent_started" \
+CONCURRENT_RELEASE="$concurrent_release" \
+LLM_WIKI_REFRESH_CMD="$concurrent_stub" \
+LLM_WIKI_REFRESH_TIMEOUT=5 \
+LLM_WIKI_MAX_REFRESH_ATTEMPTS=1 \
+LLM_WIKI_LOCK_WAIT_SECONDS=5 \
+bash "$concurrent/.llm-wiki/post-commit-refresh.sh" &
+concurrent_second_pid=$!
+for _ in {1..100}; do
+  [ -e "$concurrent_common/llm-wiki/pending/$concurrent_second_sha" ] && break
+  sleep 0.05
+done
+test -e "$concurrent_common/llm-wiki/pending/$concurrent_second_sha"
+sleep 0.1
+touch "$concurrent_release"
+wait "$concurrent_first_pid"
+wait "$concurrent_second_pid"
+test "$(wc -l <"$concurrent_runs")" -eq 1
+test -e "$concurrent_common/llm-wiki/refresh-disabled"
+test -e "$concurrent_common/llm-wiki/pending/$concurrent_second_sha"
 
 # On a host without timeout or gtimeout, fail closed before launching a provider
 # that could hang. The fake provider has its own finite sleep and the whole
