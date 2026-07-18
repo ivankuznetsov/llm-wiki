@@ -376,18 +376,73 @@ git -C "$pin_upgrade" add -A
 HIVE_SKIP_LLM_WIKI_POST_COMMIT=1 git -C "$pin_upgrade" commit -qm init
 pin_tree="$(git -C "$pin_upgrade" rev-parse 'HEAD^{tree}')"
 pin_sha="$(printf 'pre-upgrade queued source\n' | git -C "$pin_upgrade" commit-tree "$pin_tree")"
+interrupted_pin_sha="$(printf 'pre-upgrade interrupted source\n' | git -C "$pin_upgrade" commit-tree "$pin_tree")"
+incomplete_pin_sha="$(printf 'pre-upgrade incomplete source\n' | git -C "$pin_upgrade" commit-tree "$pin_tree")"
 pin_common="$(git -C "$pin_upgrade" rev-parse --path-format=absolute --git-common-dir)"
 mkdir -p "$pin_common/llm-wiki/pending"
 printf '%s\told-branch\ndocs/guide.md\n' "$pin_sha" \
   >"$pin_common/llm-wiki/pending/$pin_sha"
+printf '%s\told-branch\ndocs/interrupted.md\n' "$interrupted_pin_sha" \
+  >"$pin_common/llm-wiki/pending/.$interrupted_pin_sha.1234"
+printf '%s\told-branch\ndocs/duplicate-visible.md\n' "$pin_sha" \
+  >"$pin_common/llm-wiki/pending/.$pin_sha.2345"
+printf '%s\told-branch\ndocs/duplicate-interrupted.md\n' "$interrupted_pin_sha" \
+  >"$pin_common/llm-wiki/pending/.$interrupted_pin_sha.3456"
+: >"$pin_common/llm-wiki/pending/.$incomplete_pin_sha.5678"
 "$upgrade" --project "$pin_upgrade" >/dev/null
 git -C "$pin_upgrade" show-ref --verify --quiet "refs/llm-wiki/sources/$pin_sha"
+git -C "$pin_upgrade" show-ref --verify --quiet "refs/llm-wiki/sources/$interrupted_pin_sha"
+test -f "$pin_common/llm-wiki/pending/.$interrupted_pin_sha.1234"
+test -f "$pin_common/llm-wiki/pending/.$pin_sha.2345"
+test -f "$pin_common/llm-wiki/pending/.$interrupted_pin_sha.3456"
+test -f "$pin_common/llm-wiki/pending/.$incomplete_pin_sha.5678"
+test ! -e "$pin_common/llm-wiki/pending/$interrupted_pin_sha"
+test ! -e "$pin_common/llm-wiki/pending/$incomplete_pin_sha"
+if git -C "$pin_upgrade" show-ref --verify --quiet \
+  "refs/llm-wiki/sources/$incomplete_pin_sha"; then
+  printf 'incomplete interrupted queue record was pinned\n' >&2
+  exit 1
+fi
 git -C "$pin_upgrade" reflog expire --expire=now --all
 git -C "$pin_upgrade" gc --prune=now --quiet
 git -C "$pin_upgrade" cat-file -e "${pin_sha}^{commit}"
+git -C "$pin_upgrade" cat-file -e "${interrupted_pin_sha}^{commit}"
 git -C "$pin_upgrade" update-ref -d "refs/llm-wiki/sources/$pin_sha"
+git -C "$pin_upgrade" update-ref -d "refs/llm-wiki/sources/$interrupted_pin_sha"
 "$upgrade" --project "$pin_upgrade" | grep -Fq 'already current'
 git -C "$pin_upgrade" show-ref --verify --quiet "refs/llm-wiki/sources/$pin_sha"
+git -C "$pin_upgrade" show-ref --verify --quiet "refs/llm-wiki/sources/$interrupted_pin_sha"
+
+# Backfill must share the runtime lock so it cannot recreate a source ref after
+# a worker has atomically receipted that source and removed its queue record.
+race_sha="$(printf 'pre-upgrade race source\n' | git -C "$pin_upgrade" commit-tree "$pin_tree")"
+printf '%s\told-branch\ndocs/race.md\n' "$race_sha" \
+  >"$pin_common/llm-wiki/pending/$race_sha"
+git -C "$pin_upgrade" update-ref "refs/llm-wiki/sources/$race_sha" "$race_sha"
+if [ -r "/proc/$$/stat" ]; then
+  race_identity="$(awk '{print $22}' "/proc/$$/stat")"
+else
+  race_identity="$(ps -o lstart= -p "$$" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+fi
+race_now="$(date +%s)"
+race_owner_oid="$(printf '%s\n' "$$|$race_now|$race_identity|0" | \
+  git -C "$pin_upgrade" hash-object -w --stdin)"
+git -C "$pin_upgrade" update-ref refs/llm-wiki/refresh-lock "$race_owner_oid"
+LLM_WIKI_LOCK_WAIT_SECONDS=5 "$upgrade" --project "$pin_upgrade" \
+  >"$tmp/race-upgrade.out" 2>&1 &
+race_upgrade_pid=$!
+sleep 1
+kill -0 "$race_upgrade_pid"
+git -C "$pin_upgrade" update-ref -d "refs/llm-wiki/sources/$race_sha" "$race_sha"
+rm -f "$pin_common/llm-wiki/pending/$race_sha"
+git -C "$pin_upgrade" update-ref -d refs/llm-wiki/refresh-lock "$race_owner_oid"
+wait "$race_upgrade_pid"
+grep -Fq 'already current' "$tmp/race-upgrade.out"
+if git -C "$pin_upgrade" show-ref --verify --quiet \
+  "refs/llm-wiki/sources/$race_sha"; then
+  printf 'upgrade recreated a source ref after queue cleanup\n' >&2
+  exit 1
+fi
 
 # A stale branch-local owner must never replace an established canonical shared
 # owner implicitly.
