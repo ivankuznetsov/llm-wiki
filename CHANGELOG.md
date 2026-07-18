@@ -4,30 +4,58 @@ All notable changes to **llm-wiki** are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.1.10] - 2026-07-18
+
+Transactional wiki maintenance that stays completely out of your working
+checkouts. Post-commit refreshes now collect relevant commits in Git-managed
+state, update a dedicated local refresh branch, and leave both the primary
+checkout and feature worktrees exactly as they were.
+
+### Added
+
+- **Dedicated refresh branch and worktree.** Wiki maintenance runs on the local
+  `llm-wiki/refresh` branch in a disposable managed worktree. The branch is
+  intentionally never pushed automatically, so its commits can be inspected,
+  merged, or proposed on the operator's schedule.
+- **Replay-safe source receipts.** Successful batches record
+  `refs/llm-wiki/receipts/<source-sha>` and matching `LLM-Wiki-Source` commit
+  trailers. A crash after committing but before queue cleanup can therefore be
+  replayed without invoking the agent or creating a duplicate refresh commit.
+- **End-to-end transaction coverage.** The new shell integration test exercises
+  dirty-checkout preservation, linked-worktree commits, refresh-branch output,
+  receipt replay, malformed-lock recovery, no-op refreshes, and bounded QMD
+  maintenance. GitHub Actions now runs it for template changes.
 
 ### Changed
 
-- Post-commit refreshes now coalesce relevant source commits through a queue in
-  the shared Git directory and write only in a disposable worktree on the local
-  `llm-wiki/refresh` branch. The committing checkout and primary checkout are
-  read-only inputs, even when either one already contains unrelated changes.
-- QMD cache and refresh logs now live under the shared Git directory instead of
-  a project checkout.
+- **Queued, coalesced refreshes.** Relevant post-commit events are written under
+  the repository's shared Git directory before lock acquisition. One worker
+  snapshots and documents the pending sources together; commits arriving while
+  it runs remain queued for the next batch.
+- **Read-only user checkouts.** The triggering checkout and the primary checkout
+  are inputs only. Agent edits, staging, commits, logs, lock state, queue files,
+  and fallback QMD cache data all live in the managed refresh worktree or shared
+  Git directory.
+- **Broader relevance detection.** Common application, library, test, template,
+  and configuration trees now trigger focused wiki maintenance alongside
+  schema, API, dependency, plan, note, and documentation changes.
 
 ### Fixed
 
-- Failed agents, non-wiki writes, compilation failures, and commit failures now
-  discard the managed worktree while retaining queued commits for retry, so no
-  partial wiki refresh can leave a user checkout dirty.
-- A busy refresh lock no longer drops the triggering commit. The commit is
-  queued before lock acquisition and a later worker drains it.
-- Successful batches now atomically update one source-SHA receipt ref per queued
-  commit (with commit-message trailers when wiki bytes changed), so crashes
-  before queue deletion cannot replay either changed or no-op model runs.
-- Refresh serialization now uses an ownership-checked compare-and-swap Git ref.
-  Stale replacement has a single winner, cleanup can release only its own lock,
-  and PID reuse is rejected through a recorded process-start identity.
+- **Dirty checkout and branch mutations.** Post-commit refreshes no longer write
+  generated wiki pages into a developer's primary checkout, stage their pending
+  edits, or advance its branch while other work is in progress.
+- **Race-safe lock recovery.** The shared worker lock is now a Git ref updated
+  with compare-and-swap semantics. Dead, PID-reused, and malformed owners can be
+  reclaimed without allowing two workers to win or an old worker to release a
+  successor's lock.
+- **Clean, retryable failures.** Agent, validation, compilation, staging, commit,
+  and receipt failures retain their queue entries and discard the disposable
+  worktree. Any tracked or untracked edit outside `wiki/` is rejected before a
+  refresh can be committed.
+- **ShellCheck-clean cleanup handling.** The EXIT-trap cleanup function is
+  explicitly marked as indirectly invoked, keeping the transactional script
+  clean under ShellCheck without weakening cleanup behavior.
 
 ## [0.1.9] - 2026-06-18
 
