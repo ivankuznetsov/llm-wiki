@@ -6,11 +6,19 @@ on:
     paths:
       - "templates/**"
       - "test/**"
+      - "package.json"
+      - ".claude-plugin/plugin.json"
+      - ".codex-plugin/plugin.json"
+      - "CHANGELOG.md"
       - ".github/workflows/test.yml"
   pull_request:
     paths:
       - "templates/**"
       - "test/**"
+      - "package.json"
+      - ".claude-plugin/plugin.json"
+      - ".codex-plugin/plugin.json"
+      - "CHANGELOG.md"
       - ".github/workflows/test.yml"
 
 jobs:
