@@ -24,7 +24,8 @@ checkout and feature worktrees exactly as they were.
 - **End-to-end transaction coverage.** The new shell integration test exercises
   dirty-checkout preservation, linked-worktree commits, refresh-branch output,
   receipt replay, malformed-lock recovery, no-op refreshes, and bounded QMD
-  maintenance. GitHub Actions now runs it for template changes.
+  maintenance. GitHub Actions now runs it for template, test, and release
+  metadata changes.
 
 ### Changed
 
