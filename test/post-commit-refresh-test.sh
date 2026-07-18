@@ -454,6 +454,276 @@ test "$(wc -l <"$concurrent_runs")" -eq 1
 test -e "$concurrent_common/llm-wiki/refresh-disabled"
 test -e "$concurrent_common/llm-wiki/pending/$concurrent_second_sha"
 
+# Successful post-provider QMD maintenance can outlive another hook's lock wait.
+# When that later hook exits, the first worker must perform its final handoff
+# afterward and leave a visible deferred-work circuit.
+handoff="$tmp/concurrent-success-handoff"
+handoff_stub="$tmp/concurrent-success-refresh.sh"
+handoff_bin="$tmp/concurrent-success-bin"
+handoff_started="$tmp/concurrent-success-started"
+handoff_release="$tmp/concurrent-success-release"
+handoff_runs="$tmp/concurrent-success-runs"
+mkdir -p "$handoff/.llm-wiki" "$handoff/wiki/log.d" "$handoff/docs" "$handoff_bin"
+git init -q -b main "$handoff"
+git -C "$handoff" config user.email test@example.invalid
+git -C "$handoff" config user.name test
+git -C "$handoff" config commit.gpgsign false
+cp "$script" "$handoff/.llm-wiki/post-commit-refresh.sh"
+cp "$compile_script" "$handoff/.llm-wiki/compile-log.sh"
+chmod +x "$handoff/.llm-wiki/"*.sh
+printf '# wiki\n' >"$handoff/wiki/index.md"
+printf '# initial\n' >"$handoff/docs/guide.md"
+git -C "$handoff" add -A
+git -C "$handoff" commit -qm init
+printf '# first trigger\n' >"$handoff/docs/guide.md"
+git -C "$handoff" commit -qam 'docs: first successful concurrent trigger'
+cat >"$handoff_stub" <<'HANDOFF_PROVIDER'
+#!/usr/bin/env bash
+set -euo pipefail
+root="$1"
+printf 'run\n' >>"${HANDOFF_RUNS:?}"
+mkdir -p "$root/wiki/log.d"
+printf 'generated\n' >"$root/wiki/log.d/handoff.md"
+HANDOFF_PROVIDER
+chmod +x "$handoff_stub"
+cat >"$handoff_bin/qmd" <<'HANDOFF_QMD'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "${1:-}" = update ]; then
+  touch "${HANDOFF_STARTED:?}"
+  while [ ! -e "${HANDOFF_RELEASE:?}" ]; do sleep 0.05; done
+fi
+HANDOFF_QMD
+chmod +x "$handoff_bin/qmd"
+handoff_common="$(git -C "$handoff" rev-parse --path-format=absolute --git-common-dir)"
+PATH="$handoff_bin:/usr/bin:/bin" \
+HANDOFF_RUNS="$handoff_runs" \
+HANDOFF_STARTED="$handoff_started" \
+HANDOFF_RELEASE="$handoff_release" \
+LLM_WIKI_REFRESH_CMD="$handoff_stub" \
+LLM_WIKI_REFRESH_TIMEOUT=5 \
+LLM_WIKI_LOCK_WAIT_SECONDS=5 \
+bash "$handoff/.llm-wiki/post-commit-refresh.sh" &
+handoff_first_pid=$!
+for _ in {1..100}; do
+  [ -e "$handoff_started" ] && break
+  sleep 0.05
+done
+test -e "$handoff_started"
+
+printf '# second trigger\n' >"$handoff/docs/guide.md"
+git -C "$handoff" commit -qam 'docs: second successful concurrent trigger'
+handoff_second_sha="$(git -C "$handoff" rev-parse HEAD)"
+PATH="$handoff_bin:/usr/bin:/bin" \
+HANDOFF_RUNS="$handoff_runs" \
+HANDOFF_STARTED="$handoff_started" \
+HANDOFF_RELEASE="$handoff_release" \
+LLM_WIKI_REFRESH_CMD="$handoff_stub" \
+LLM_WIKI_REFRESH_TIMEOUT=5 \
+LLM_WIKI_LOCK_WAIT_SECONDS=1 \
+bash "$handoff/.llm-wiki/post-commit-refresh.sh"
+test -e "$handoff_common/llm-wiki/pending/$handoff_second_sha"
+touch "$handoff_release"
+wait "$handoff_first_pid"
+test "$(wc -l <"$handoff_runs")" -eq 1
+grep -Fxq 'deferred:1' "$handoff_common/llm-wiki/refresh-disabled"
+test -e "$handoff_common/llm-wiki/pending/$handoff_second_sha"
+git -C "$handoff" show-ref --verify --quiet \
+  "refs/llm-wiki/sources/$handoff_second_sha"
+
+# A compare-and-swap loser must observe the lock deadline even when every lock
+# ref read looks absent. The old loop continued before its deadline check and
+# left one spinning shell per concurrent commit indefinitely.
+cas_project="$tmp/cas-deadline"
+cas_bin="$tmp/cas-bin"
+cas_provider_marker="$tmp/cas-provider-ran"
+mkdir -p "$cas_project/.llm-wiki" "$cas_project/docs" "$cas_bin"
+git init -q -b main "$cas_project"
+git -C "$cas_project" config user.email test@example.invalid
+git -C "$cas_project" config user.name test
+git -C "$cas_project" config commit.gpgsign false
+cp "$script" "$cas_project/.llm-wiki/post-commit-refresh.sh"
+printf '# initial\n' >"$cas_project/docs/guide.md"
+git -C "$cas_project" add -A
+git -C "$cas_project" commit -qm init
+printf '# trigger\n' >"$cas_project/docs/guide.md"
+git -C "$cas_project" commit -qam 'docs: trigger failed lock races'
+cat >"$cas_bin/git" <<'CAS_GIT'
+#!/usr/bin/env bash
+if [ "${1:-}" = update-ref ] && \
+   [ "${2:-}" = refs/llm-wiki/refresh-lock ]; then
+  exit 1
+fi
+exec /usr/bin/git "$@"
+CAS_GIT
+cat >"$cas_bin/provider" <<'CAS_PROVIDER'
+#!/usr/bin/env bash
+touch "${CAS_PROVIDER_MARKER:?}"
+CAS_PROVIDER
+chmod +x "$cas_bin/git" "$cas_bin/provider"
+cas_common="$(git -C "$cas_project" rev-parse --path-format=absolute --git-common-dir)"
+cas_sha="$(git -C "$cas_project" rev-parse HEAD)"
+cas_started="$(date +%s)"
+cas_env=(
+  PATH="$cas_bin:/usr/bin:/bin"
+  CAS_PROVIDER_MARKER="$cas_provider_marker"
+  LLM_WIKI_REFRESH_CMD="$cas_bin/provider"
+  LLM_WIKI_LOCK_WAIT_SECONDS=1
+)
+cas_outer_timeout="$(command -v timeout 2>/dev/null || command -v gtimeout 2>/dev/null || true)"
+if [ -n "$cas_outer_timeout" ]; then
+  "$cas_outer_timeout" 6 env "${cas_env[@]}" \
+    bash "$cas_project/.llm-wiki/post-commit-refresh.sh"
+else
+  env "${cas_env[@]}" bash "$cas_project/.llm-wiki/post-commit-refresh.sh"
+fi
+cas_elapsed="$(( $(date +%s) - cas_started ))"
+test "$cas_elapsed" -lt 5
+test ! -e "$cas_provider_marker"
+test -e "$cas_common/llm-wiki/pending/$cas_sha"
+grep -Fq 'refresh remains queued; worker lock was busy' \
+  "$cas_common/llm-wiki/post-commit-refresh.log"
+
+# Automatic runs must stop before a large historical queue reaches a provider.
+# An explicit retry processes only one source- and prompt-bounded batch, leaves
+# the remaining queue intact, and keeps the circuit open for operator control.
+backlog="$tmp/backlog-budget"
+backlog_stub="$tmp/backlog-refresh.sh"
+backlog_runs="$tmp/backlog-runs"
+backlog_prompt="$tmp/backlog-prompt"
+mkdir -p "$backlog/.llm-wiki" "$backlog/wiki/log.d" "$backlog/docs"
+git init -q -b main "$backlog"
+git -C "$backlog" config user.email test@example.invalid
+git -C "$backlog" config user.name test
+git -C "$backlog" config commit.gpgsign false
+cp "$script" "$backlog/.llm-wiki/post-commit-refresh.sh"
+cp "$compile_script" "$backlog/.llm-wiki/compile-log.sh"
+chmod +x "$backlog/.llm-wiki/"*.sh
+printf '# wiki\n' >"$backlog/wiki/index.md"
+printf '# initial\n' >"$backlog/docs/guide.md"
+git -C "$backlog" add -A
+git -C "$backlog" commit -qm init
+printf '# trigger\n' >"$backlog/docs/guide.md"
+git -C "$backlog" commit -qam 'docs: trigger backlog guard'
+backlog_common="$(git -C "$backlog" rev-parse --path-format=absolute --git-common-dir)"
+backlog_pending="$backlog_common/llm-wiki/pending"
+mkdir -p "$backlog_pending"
+backlog_tree="$(git -C "$backlog" rev-parse 'HEAD^{tree}')"
+for number in $(seq 1 24); do
+  queued_sha="$(printf 'fixture source %s\n' "$number" | git -C "$backlog" commit-tree "$backlog_tree")"
+  {
+    printf '%s\tfixture\n' "$queued_sha"
+    printf 'docs/abcdefghijklmnop-%s\n' "$number"
+    printf 'docs/second-%s\n' "$number"
+    printf 'docs/third-%s\n' "$number"
+  } >"$backlog_pending/$queued_sha"
+done
+interrupted_sha="$(printf 'fixture source interrupted\n' | git -C "$backlog" commit-tree "$backlog_tree")"
+{
+  printf '%s\tfixture\n' "$interrupted_sha"
+  printf 'docs/interrupted\n'
+} >"$backlog_pending/.$interrupted_sha.4242"
+incomplete_sha="$(printf '%040x' 26)"
+: >"$backlog_pending/.$incomplete_sha.4343"
+cat >"$backlog_stub" <<'BACKLOG_PROVIDER'
+#!/usr/bin/env bash
+set -euo pipefail
+root="$1"
+prompt="$2"
+printf 'run\n' >>"${BACKLOG_RUNS:?}"
+printf '%s\n' "$prompt" >"${BACKLOG_PROMPT:?}"
+mkdir -p "$root/wiki/log.d"
+printf 'generated\n' >"$root/wiki/log.d/backlog.md"
+BACKLOG_PROVIDER
+chmod +x "$backlog_stub"
+
+PATH=/usr/bin:/bin \
+BACKLOG_RUNS="$backlog_runs" \
+BACKLOG_PROMPT="$backlog_prompt" \
+LLM_WIKI_REFRESH_CMD="$backlog_stub" \
+LLM_WIKI_REFRESH_TIMEOUT=5 \
+LLM_WIKI_LOCK_WAIT_SECONDS=5 \
+bash "$backlog/.llm-wiki/post-commit-refresh.sh"
+test ! -e "$backlog_runs"
+test "$(find "$backlog_pending" -maxdepth 1 -type f ! -name '.*' | wc -l)" -eq 26
+test ! -e "$backlog_pending/.$interrupted_sha.4242"
+test -e "$backlog_pending/.$incomplete_sha.4343"
+grep -Fxq 'backlog:26' "$backlog_common/llm-wiki/refresh-disabled"
+test "$(git -C "$backlog" for-each-ref --format='%(refname)' refs/llm-wiki/sources/ | wc -l)" -eq 26
+git -C "$backlog" reflog expire --expire=now --all
+git -C "$backlog" gc --prune=now --quiet
+while IFS= read -r source_ref; do
+  git -C "$backlog" cat-file -e "${source_ref}^{commit}"
+done < <(git -C "$backlog" for-each-ref --format='%(objectname)' refs/llm-wiki/sources/)
+
+retry_output="$({
+  PATH=/usr/bin:/bin \
+  BACKLOG_RUNS="$backlog_runs" \
+  BACKLOG_PROMPT="$backlog_prompt" \
+  LLM_WIKI_REFRESH_CMD="$backlog_stub" \
+  LLM_WIKI_REFRESH_TIMEOUT=5 \
+  LLM_WIKI_LOCK_WAIT_SECONDS=5 \
+  LLM_WIKI_MAX_BATCH_SOURCES=5 \
+  LLM_WIKI_MAX_PATHS_PER_SOURCE=2 \
+  LLM_WIKI_MAX_PATH_BYTES=12 \
+  bash "$backlog/.llm-wiki/post-commit-refresh.sh" --retry-failed all
+} 2>&1)"
+test "$(wc -l <"$backlog_runs")" -eq 1
+test "$(find "$backlog_pending" -maxdepth 1 -type f ! -name '.*' | wc -l)" -eq 21
+test "$(git -C "$backlog" for-each-ref --format='%(refname)' refs/llm-wiki/receipts/ | wc -l)" -eq 5
+test "$(git -C "$backlog" for-each-ref --format='%(refname)' refs/llm-wiki/sources/ | wc -l)" -eq 21
+test -e "$backlog_common/llm-wiki/refresh-disabled"
+printf '%s\n' "$retry_output" | grep -Fq '21 queued and 0 quarantined source(s) remain'
+grep -Fq 'docs/abcdefg' "$backlog_prompt"
+if grep -Fq 'docs/abcdefghijklmnop' "$backlog_prompt" || \
+   grep -Fq 'docs/third-' "$backlog_prompt"; then
+  echo 'bounded backlog prompt included an uncapped path' >&2
+  exit 1
+fi
+grep -Fq '1 additional changed path(s)' "$backlog_prompt"
+
+# A single-SHA retry must put the selected source in the bounded batch even
+# when lexicographically earlier pending records already fill the queue.
+selected_path="$(find "$backlog_pending" -maxdepth 1 -type f ! -name '.*' | sort | tail -n 1)"
+selected_sha="$(basename "$selected_path")"
+mv "$selected_path" "$backlog_common/llm-wiki/failed/$selected_sha"
+single_retry_output="$({
+  PATH=/usr/bin:/bin \
+  BACKLOG_RUNS="$backlog_runs" \
+  BACKLOG_PROMPT="$backlog_prompt" \
+  LLM_WIKI_REFRESH_CMD="$backlog_stub" \
+  LLM_WIKI_REFRESH_TIMEOUT=5 \
+  LLM_WIKI_LOCK_WAIT_SECONDS=5 \
+  LLM_WIKI_MAX_BATCH_SOURCES=1 \
+  bash "$backlog/.llm-wiki/post-commit-refresh.sh" --retry-failed "$selected_sha"
+} 2>&1)"
+test "$(wc -l <"$backlog_runs")" -eq 2
+test "$(find "$backlog_pending" -maxdepth 1 -type f ! -name '.*' | wc -l)" -eq 20
+test -z "$(find "$backlog_common/llm-wiki/failed" -maxdepth 1 -type f -print -quit)"
+test "$(git -C "$backlog" for-each-ref --format='%(refname)' refs/llm-wiki/receipts/ | wc -l)" -eq 6
+git -C "$backlog" show-ref --verify --quiet "refs/llm-wiki/receipts/$selected_sha"
+grep -Fq "commit $selected_sha" "$backlog_prompt"
+printf '%s\n' "$single_retry_output" | grep -Fq '20 queued and 0 quarantined source(s) remain'
+
+# Replaying an already receipted selected source must not clear a backlog
+# circuit while other pending sources remain.
+printf '%s\tfixture\ndocs/replayed\n' "$selected_sha" \
+  >"$backlog_pending/$selected_sha"
+receipt_retry_output="$({
+  PATH=/usr/bin:/bin \
+  BACKLOG_RUNS="$backlog_runs" \
+  BACKLOG_PROMPT="$backlog_prompt" \
+  LLM_WIKI_REFRESH_CMD="$backlog_stub" \
+  LLM_WIKI_REFRESH_TIMEOUT=5 \
+  LLM_WIKI_LOCK_WAIT_SECONDS=5 \
+  LLM_WIKI_MAX_BATCH_SOURCES=1 \
+  bash "$backlog/.llm-wiki/post-commit-refresh.sh" --retry-failed "$selected_sha"
+} 2>&1)"
+test "$(wc -l <"$backlog_runs")" -eq 2
+test "$(find "$backlog_pending" -maxdepth 1 -type f ! -name '.*' | wc -l)" -eq 20
+test -e "$backlog_common/llm-wiki/refresh-disabled"
+printf '%s\n' "$receipt_retry_output" | grep -Fq '20 queued and 0 quarantined source(s) remain'
+
 # On a host without timeout or gtimeout, fail closed before launching a provider
 # that could hang. The fake provider has its own finite sleep and the whole
 # invocation has an independent host timeout when available, so this regression

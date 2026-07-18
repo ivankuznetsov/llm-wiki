@@ -61,10 +61,17 @@ grep -Fq 'old refresh' "$project/.llm-wiki/post-commit-refresh.sh"
 
 apply_output="$("$upgrade" --project "$project")"
 printf '%s\n' "$apply_output" | grep -Fq 'upgrade complete'
+common_dir="$(git -C "$project" rev-parse --path-format=absolute --git-common-dir)"
 cmp -s "$plugin_root/templates/post-commit-refresh.sh" "$project/.llm-wiki/post-commit-refresh.sh"
 cmp -s "$plugin_root/templates/compile-log.sh" "$project/.llm-wiki/compile-log.sh"
+cmp -s "$plugin_root/templates/post-commit-refresh.sh" "$common_dir/llm-wiki/post-commit-refresh.sh"
+cmp -s "$plugin_root/templates/compile-log.sh" "$common_dir/llm-wiki/compile-log.sh"
+cmp -s "$project/.llm-wiki/config.json" "$common_dir/llm-wiki/config.json"
 test -x "$project/.llm-wiki/post-commit-refresh.sh"
 test -x "$project/.llm-wiki/compile-log.sh"
+test -x "$common_dir/llm-wiki/post-commit-refresh.sh"
+test -x "$common_dir/llm-wiki/compile-log.sh"
+test -f "$common_dir/llm-wiki/config.json"
 test -d "$project/wiki/log.d"
 grep -Fq '<!-- BEGIN GENERATED WIKI LOG FRAGMENTS -->' "$project/wiki/log.md"
 grep -Fq 'Hand-written release context must survive even though it has no heading.' "$project/wiki/log.md"
@@ -73,6 +80,8 @@ test "$(grep -c '^# BEGIN LLM WIKI POST-COMMIT$' "$hook")" -eq 1
 grep -Fq 'echo unrelated-before' "$hook"
 grep -Fq 'echo unrelated-after' "$hook"
 grep -Fq 'HIVE_SKIP_LLM_WIKI_POST_COMMIT' "$hook"
+grep -Fq 'llm_wiki_shared_runner' "$hook"
+grep -Fq -- '--project "$llm_wiki_project_root"' "$hook"
 test "$(cksum "$project/.llm-wiki/config.json")" = "$config_before"
 test "$(cksum "$project/notes.txt")" = "$notes_before"
 
@@ -112,10 +121,47 @@ grep -Fxq claude "$provider_log"
 git -C "$project" show llm-wiki/refresh:wiki/log.d/provider.md | grep -Fq 'configured owner ran'
 test "$(git -C "$project" status --porcelain=v1)" = "$checkout_status_before"
 
+# The shared hook runner must protect linked worktrees that still contain an
+# older checkout-local script. One project upgrade updates the common runtime;
+# commits from stale branches must not execute their stale copy.
+linked="$tmp/linked-worktree"
+old_runner_marker="$tmp/old-runner-ran"
+git -C "$project" worktree add -q -b linked-runtime "$linked" main
+cat >"$linked/.llm-wiki/post-commit-refresh.sh" <<'OLD_RUNNER'
+#!/usr/bin/env bash
+touch "${OLD_RUNNER_MARKER:?}"
+exit 99
+OLD_RUNNER
+chmod +x "$linked/.llm-wiki/post-commit-refresh.sh"
+rm "$linked/.llm-wiki/config.json"
+rm -f "$provider_log"
+printf '# linked trigger\n' >"$linked/docs/guide.md"
+git -C "$linked" add docs/guide.md
+PATH="$fake_bin:/usr/bin:/bin" \
+PROVIDER_LOG="$provider_log" \
+OLD_RUNNER_MARKER="$old_runner_marker" \
+LLM_WIKI_CLAUDE_TIMEOUT=5 \
+LLM_WIKI_LOCK_WAIT_SECONDS=5 \
+git -C "$linked" commit -qm 'docs: trigger shared refresh runner'
+linked_sha="$(git -C "$linked" rev-parse HEAD)"
+for _ in {1..100}; do
+  git -C "$project" show-ref --verify --quiet \
+    "refs/llm-wiki/receipts/$linked_sha" && break
+  sleep 0.05
+done
+grep -Fxq claude "$provider_log"
+test ! -e "$old_runner_marker"
+git -C "$project" show-ref --verify --quiet "refs/llm-wiki/receipts/$linked_sha"
+git -C "$linked" status --short | grep -Fq ' M .llm-wiki/post-commit-refresh.sh'
+git -C "$project" worktree remove --force "$linked"
+
 state_before="$(
   cksum \
     "$project/.llm-wiki/post-commit-refresh.sh" \
     "$project/.llm-wiki/compile-log.sh" \
+    "$common_dir/llm-wiki/post-commit-refresh.sh" \
+    "$common_dir/llm-wiki/compile-log.sh" \
+    "$common_dir/llm-wiki/config.json" \
     "$project/wiki/log.md" \
     "$hook"
 )"
@@ -125,6 +171,9 @@ state_after="$(
   cksum \
     "$project/.llm-wiki/post-commit-refresh.sh" \
     "$project/.llm-wiki/compile-log.sh" \
+    "$common_dir/llm-wiki/post-commit-refresh.sh" \
+    "$common_dir/llm-wiki/compile-log.sh" \
+    "$common_dir/llm-wiki/config.json" \
     "$project/wiki/log.md" \
     "$hook"
 )"
@@ -316,6 +365,76 @@ test "$(grep -c '^# BEGIN LLM WIKI POST-COMMIT$' "$duplicate_hook/.git/hooks/pos
 grep -Fq 'echo keep-before' "$duplicate_hook/.git/hooks/post-commit"
 grep -Fq 'echo keep-between' "$duplicate_hook/.git/hooks/post-commit"
 grep -Fq 'echo keep-after' "$duplicate_hook/.git/hooks/post-commit"
+
+# Upgrade must pin pre-existing queue records before their short-lived source
+# commits can be pruned.
+pin_upgrade="$tmp/pin-upgrade"
+prepare_fixture "$pin_upgrade"
+git -C "$pin_upgrade" config user.email test@example.invalid
+git -C "$pin_upgrade" config user.name test
+git -C "$pin_upgrade" add -A
+HIVE_SKIP_LLM_WIKI_POST_COMMIT=1 git -C "$pin_upgrade" commit -qm init
+pin_tree="$(git -C "$pin_upgrade" rev-parse 'HEAD^{tree}')"
+pin_sha="$(printf 'pre-upgrade queued source\n' | git -C "$pin_upgrade" commit-tree "$pin_tree")"
+pin_common="$(git -C "$pin_upgrade" rev-parse --path-format=absolute --git-common-dir)"
+mkdir -p "$pin_common/llm-wiki/pending"
+printf '%s\told-branch\ndocs/guide.md\n' "$pin_sha" \
+  >"$pin_common/llm-wiki/pending/$pin_sha"
+"$upgrade" --project "$pin_upgrade" >/dev/null
+git -C "$pin_upgrade" show-ref --verify --quiet "refs/llm-wiki/sources/$pin_sha"
+git -C "$pin_upgrade" reflog expire --expire=now --all
+git -C "$pin_upgrade" gc --prune=now --quiet
+git -C "$pin_upgrade" cat-file -e "${pin_sha}^{commit}"
+git -C "$pin_upgrade" update-ref -d "refs/llm-wiki/sources/$pin_sha"
+"$upgrade" --project "$pin_upgrade" | grep -Fq 'already current'
+git -C "$pin_upgrade" show-ref --verify --quiet "refs/llm-wiki/sources/$pin_sha"
+
+# A stale branch-local owner must never replace an established canonical shared
+# owner implicitly.
+owner_mismatch="$tmp/owner-mismatch"
+prepare_fixture "$owner_mismatch"
+owner_mismatch_common="$(git -C "$owner_mismatch" rev-parse --path-format=absolute --git-common-dir)"
+mkdir -p "$owner_mismatch_common/llm-wiki"
+write_fixture_config "$owner_mismatch" claude
+cat >"$owner_mismatch_common/llm-wiki/config.json" <<'JSON'
+{"headless_agent":"codex"}
+JSON
+set +e
+owner_mismatch_output="$("$upgrade" --project "$owner_mismatch" 2>&1)"
+owner_mismatch_status=$?
+set -e
+test "$owner_mismatch_status" -ne 0
+printf '%s\n' "$owner_mismatch_output" | grep -Fq \
+  'refusing to replace canonical shared owner codex with branch-local owner claude'
+grep -Fq 'old post-commit refresh' "$owner_mismatch/.llm-wiki/post-commit-refresh.sh"
+test ! -e "$owner_mismatch_common/llm-wiki/post-commit-refresh.sh"
+grep -Fq '"headless_agent":"codex"' "$owner_mismatch_common/llm-wiki/config.json"
+
+# A canonical shared config must repair an older linked worktree when the
+# checkout-local config was intentionally ignored and never existed in history.
+canonical_repair="$tmp/canonical-config-repair"
+prepare_fixture "$canonical_repair"
+git -C "$canonical_repair" config user.email test@example.invalid
+git -C "$canonical_repair" config user.name test
+printf '.llm-wiki/config.json\n' >"$canonical_repair/.gitignore"
+git -C "$canonical_repair" add -A
+HIVE_SKIP_LLM_WIKI_POST_COMMIT=1 git -C "$canonical_repair" commit -qm init
+if git -C "$canonical_repair" log --all --format=%H -- .llm-wiki/config.json | grep -q .; then
+  echo 'ignored config unexpectedly entered history' >&2
+  exit 1
+fi
+"$upgrade" --project "$canonical_repair" >/dev/null
+canonical_repair_common="$(git -C "$canonical_repair" rev-parse --path-format=absolute --git-common-dir)"
+canonical_repair_linked="$tmp/canonical-config-linked"
+git -C "$canonical_repair" worktree add -q -b canonical-config-linked \
+  "$canonical_repair_linked" main
+test ! -e "$canonical_repair_linked/.llm-wiki/config.json"
+"$upgrade" --project "$canonical_repair_linked" >/dev/null
+cmp -s "$canonical_repair_common/llm-wiki/config.json" \
+  "$canonical_repair_linked/.llm-wiki/config.json"
+grep -Fq '"headless_agent": "claude"' \
+  "$canonical_repair_linked/.llm-wiki/config.json"
+git -C "$canonical_repair" worktree remove --force "$canonical_repair_linked"
 
 # Missing config is recoverable when legacy managed scripts or the latest valid
 # historical config identify one unambiguous owner. Check mode reports the
