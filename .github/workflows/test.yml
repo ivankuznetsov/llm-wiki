@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - "templates/**"
+      - "skills/**"
+      - "pi/skills/**"
       - "test/**"
       - "package.json"
       - ".claude-plugin/plugin.json"
@@ -14,6 +16,8 @@ on:
   pull_request:
     paths:
       - "templates/**"
+      - "skills/**"
+      - "pi/skills/**"
       - "test/**"
       - "package.json"
       - ".claude-plugin/plugin.json"
@@ -30,5 +34,8 @@ jobs:
         run: |
           bash -n templates/post-commit-refresh.sh
           bash -n templates/compile-log.sh
+          bash -n skills/upgrade/scripts/upgrade-project.sh
       - name: Exercise transactional post-commit refresh
         run: bash test/post-commit-refresh-test.sh
+      - name: Exercise project structure upgrade
+        run: bash test/upgrade-project-test.sh
