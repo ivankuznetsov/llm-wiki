@@ -1,7 +1,7 @@
 {
   "name": "llm-wiki",
-  "version": "0.1.10",
-  "description": "Bootstrap and query LLM-maintained project wikis before planning or implementation.",
+  "version": "0.1.11",
+  "description": "Bootstrap, upgrade, and query LLM-maintained project wikis before planning or implementation.",
   "author": {
     "name": "ivankuznetsov",
     "url": "https://github.com/ivankuznetsov"

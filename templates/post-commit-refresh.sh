@@ -28,6 +28,23 @@ run_without_git_env() {
   env "${GIT_ENV_UNSET_ARGS[@]+"${GIT_ENV_UNSET_ARGS[@]}"}" "$@"
 }
 
+run_with_timeout() {
+  local seconds="$1"
+  local timeout_bin
+  shift
+
+  timeout_bin="$(command -v timeout 2>/dev/null || true)"
+  if [ -z "$timeout_bin" ] || [ ! -x "$timeout_bin" ]; then
+    timeout_bin="$(command -v gtimeout 2>/dev/null || true)"
+  fi
+  if [ -z "$timeout_bin" ] || [ ! -x "$timeout_bin" ]; then
+    printf 'llm-wiki: bounded execution unavailable (install timeout or gtimeout)\n' >&2
+    return 125
+  fi
+
+  run_without_git_env "$timeout_bin" "$seconds" "$@"
+}
+
 clear_git_tool_environment() {
   local name
   for name in "${GIT_ENV_NAMES[@]}"; do
@@ -66,12 +83,7 @@ configure_qmd_environment() {
 
 run_qmd() {
   command -v qmd >/dev/null 2>&1 || return 0
-
-  if command -v timeout >/dev/null 2>&1; then
-    run_without_git_env timeout "${LLM_WIKI_QMD_TIMEOUT:-900}" qmd "$@"
-  else
-    run_without_git_env qmd "$@"
-  fi
+  run_with_timeout "${LLM_WIKI_QMD_TIMEOUT:-900}" qmd "$@"
 }
 
 changed_files="$(git diff-tree --no-commit-id --name-only -r HEAD 2>/dev/null || true)"
@@ -218,16 +230,39 @@ wiki_only_changes() {
 run_refresh_agent() {
   local prompt="$1"
   if [ -n "${LLM_WIKI_REFRESH_CMD:-}" ]; then
-    run_without_git_env "$LLM_WIKI_REFRESH_CMD" "$refresh_root" "$prompt" >>"$log_file" 2>&1
+    run_with_timeout "${LLM_WIKI_REFRESH_TIMEOUT:-1800}" \
+      "$LLM_WIKI_REFRESH_CMD" "$refresh_root" "$prompt" >>"$log_file" 2>&1
     return $?
   fi
 
-  local add_dir_args=( --add-dir "$LLM_WIKI_QMD_CACHE_DIR" )
-  if command -v timeout >/dev/null 2>&1; then
-    run_without_git_env timeout "${LLM_WIKI_CODEX_TIMEOUT:-1800}" codex exec "${add_dir_args[@]}" -C "$refresh_root" "$prompt" >>"$log_file" 2>&1
-  else
-    run_without_git_env codex exec "${add_dir_args[@]}" -C "$refresh_root" "$prompt" >>"$log_file" 2>&1
-  fi
+  local headless_agent timeout_seconds
+  headless_agent="$(
+    sed -nE 's/.*"headless_agent"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' \
+      "$committing_tree/.llm-wiki/config.json" | head -n 1
+  )"
+  case "$headless_agent" in
+    codex)
+      local add_dir_args=( --add-dir "$LLM_WIKI_QMD_CACHE_DIR" )
+      run_with_timeout "${LLM_WIKI_CODEX_TIMEOUT:-1800}" \
+        codex exec "${add_dir_args[@]}" -C "$refresh_root" "$prompt" >>"$log_file" 2>&1
+      ;;
+    claude)
+      timeout_seconds="${LLM_WIKI_CLAUDE_TIMEOUT:-1800}"
+      (cd "$refresh_root" && run_with_timeout "$timeout_seconds" \
+        claude -p "$prompt" --allowedTools "Bash,Read,Edit,Write" \
+        --add-dir "$refresh_root" --max-budget-usd 0.50) >>"$log_file" 2>&1
+      ;;
+    pi)
+      timeout_seconds="${LLM_WIKI_PI_TIMEOUT:-1800}"
+      (cd "$refresh_root" && run_with_timeout "$timeout_seconds" \
+        pi -p --no-session --tools read,bash,edit,write,grep,find,ls \
+        "$prompt") >>"$log_file" 2>&1
+      ;;
+    *)
+      log_line "ERROR: unsupported or missing headless_agent in .llm-wiki/config.json"
+      return 1
+      ;;
+  esac
 }
 
 snapshot_queue() {

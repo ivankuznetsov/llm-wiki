@@ -1,7 +1,7 @@
 {
   "name": "llm-wiki",
-  "version": "0.1.10",
-  "description": "Bootstrap and query LLM-maintained project wikis before planning or implementation.",
+  "version": "0.1.11",
+  "description": "Bootstrap, upgrade, and query LLM-maintained project wikis before planning or implementation.",
   "author": {
     "name": "ivankuznetsov",
     "url": "https://github.com/ivankuznetsov"
@@ -24,7 +24,7 @@
   "interface": {
     "displayName": "LLM Wiki",
     "shortDescription": "Bootstrap and query LLM-maintained project wikis.",
-    "longDescription": "LLM Wiki packages workflows for creating a project-local wiki, installing Claude Code, Codex, and Pi wiki context, researching project and main cross-project wiki knowledge, planning with wiki context before implementation, and checking plugin/package update status. QMD is used when available, with CLI and ripgrep fallbacks.",
+    "longDescription": "LLM Wiki packages workflows for creating and upgrading a project-local wiki, installing Claude Code, Codex, and Pi wiki context, researching project and main cross-project wiki knowledge, planning with wiki context before implementation, and checking plugin/package update status. QMD is used when available, with CLI and ripgrep fallbacks.",
     "developerName": "ivankuznetsov",
     "category": "Coding",
     "capabilities": [
@@ -35,6 +35,7 @@
     "websiteURL": "https://github.com/ivankuznetsov/llm-wiki",
     "defaultPrompt": [
       "Bootstrap an LLM wiki for this project",
+      "Upgrade this project's managed LLM wiki structure",
       "Research wiki context for this feature",
       "Plan this feature with wiki knowledge",
       "Check whether llm-wiki has an update"

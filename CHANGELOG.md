@@ -4,6 +4,61 @@ All notable changes to **llm-wiki** are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.11] - 2026-07-18
+
+### Added
+
+- **Dedicated project upgrade command.** Existing projects can migrate managed
+  scripts, the post-commit hook block, and the fragment-based changelog layout
+  with `/llm-wiki:upgrade`, `$llm-wiki:upgrade`, or `/skill:wiki-upgrade`,
+  without rerunning broad wiki generation or changing the headless owner.
+- **Deterministic migration checks.** The bundled upgrader supports a read-only
+  `--check` mode, preserves unrelated dirty work and unmarked hook logic, and is
+  byte-for-byte idempotent after a successful migration.
+- **Legacy owner recovery.** Projects that predate `.llm-wiki/config.json` can
+  be upgraded automatically when their managed scripts identify exactly one
+  headless owner. Ambiguous or missing ownership stops before any write.
+
+### Changed
+
+- **One owner-aware refresh template.** Every project now receives the same
+  transactional post-commit script. It reads the preserved `headless_agent` at
+  runtime and dispatches to exactly one of Codex, Claude Code, or Pi from the
+  managed refresh worktree.
+
+### Fixed
+
+- **Subscription-safe execution bounds.** Provider overrides, Codex, Claude
+  Code, Pi, and QMD all require `timeout` or `gtimeout`. If neither is
+  available, the worker starts no provider, retains the queue, and cleans up its
+  lock and disposable worktree.
+- **Lossless migration refusal.** Reversed, nested, duplicated, or unmatched
+  changelog and hook markers now stop the upgrade before any project write;
+  marker-free legacy logs retain both headed entries and unheaded prose.
+- **Checkout-local owner selection.** Runtime dispatch reads the committing
+  checkout's config, so ignored or otherwise untracked config still selects the
+  intended owner without leaking into the managed refresh branch.
+
+### Upgrade existing projects
+
+Updating the `llm-wiki` plugin or Pi package does **not** rewrite files already
+copied into project checkouts. After updating and restarting the agent, run the
+appropriate upgrade command once inside every existing project:
+
+```text
+Claude Code: /llm-wiki:upgrade
+Codex:       $llm-wiki:upgrade
+Pi:          /skill:wiki-upgrade
+```
+
+The command changes only managed llm-wiki structure. It preserves the selected
+headless owner, unrelated hook logic, existing wiki content, and other dirty
+checkout changes; it never runs an LLM or commits the migration.
+
+Post-commit refreshes require `timeout` (normally present on Linux) or
+`gtimeout` (GNU coreutils on macOS). Without one, refresh work remains queued and
+no subscription-backed provider is started.
+
 ## [0.1.10] - 2026-07-18
 
 Transactional wiki maintenance that stays completely out of your working

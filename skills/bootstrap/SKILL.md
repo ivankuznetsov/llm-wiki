@@ -290,7 +290,7 @@ Use a stable `<project-slug>` from the repository basename plus a short hash of 
 
 Also install post-commit wiki maintenance automation. Preserve existing hooks; do not overwrite unrelated hook logic. Prefer creating `.llm-wiki/post-commit-refresh.sh` and wiring `.git/hooks/post-commit` to call it.
 
-Install `.llm-wiki/post-commit-refresh.sh` AND `.llm-wiki/compile-log.sh` by copying the reference scripts bundled with this skill at `templates/post-commit-refresh.sh` and `templates/compile-log.sh` (resolve them relative to this SKILL.md), then `chmod +x` both. Copy them verbatim rather than re-deriving them from prose so every project — and every checkout of the same project — runs identical, tested logic. `compile-log.sh` is the single source of truth for the changelog format: it regenerates `wiki/log.md` from the append-only `wiki/log.d/*.md` fragments, and the refresh runs it before committing. (Hive's `Hive::WikiLog` delegates to this same script, so Ruby and shell callers share one implementation.) The bundled script targets `headless_agent: "codex"`; for another owner, change only the provider command inside `run_refresh_agent`, preserving the queue, worktree, validation, and cleanup logic.
+Install `.llm-wiki/post-commit-refresh.sh` AND `.llm-wiki/compile-log.sh` by copying the reference scripts bundled with this skill at `templates/post-commit-refresh.sh` and `templates/compile-log.sh` (resolve them relative to this SKILL.md), then `chmod +x` both. Copy them verbatim rather than re-deriving them from prose so every project — and every checkout of the same project — runs identical, tested logic. `compile-log.sh` is the single source of truth for the changelog format: it regenerates `wiki/log.md` from the append-only `wiki/log.d/*.md` fragments, and the refresh runs it before committing. (Hive's `Hive::WikiLog` delegates here, so Ruby and shell callers share one implementation.) The bundled post-commit script reads `.llm-wiki/config.json` from the committing checkout at runtime and dispatches to the configured `headless_agent`; never customize its provider function per project. Provider and QMD execution requires `timeout` or `gtimeout` so every subscription-consuming command is bounded. When neither is available, the worker must fail before starting the command and retain its queue for retry.
 
 Transactional refresh contract (the bundled script implements all of these; any hand-edit must keep them):
 
@@ -301,6 +301,9 @@ Transactional refresh contract (the bundled script implements all of these; any 
 - **Recover stale locks safely.** A live owner PID with the recorded process-start identity wins. Dead, PID-reused, or malformed owner blobs are replaceable only through the Git ref's compare-and-swap old-OID guard.
 - **Validate before committing.** Reject any tracked or untracked change outside `wiki/`. Compile `wiki/log.md`, stage only `wiki/`, and commit with both recursion guards (`HIVE_SKIP_LLM_WIKI_POST_COMMIT=1` and `git -c core.hooksPath=/dev/null`). Never push automatically.
 - **Failure is clean and retryable.** If agent execution, wiki-only validation, compilation, staging, or commit fails, retain the queue entries and force-remove the disposable managed worktree. User checkout bytes and branch refs must remain unchanged.
+- **Subscription use is bounded.** Run provider overrides, Codex, Claude Code,
+  Pi, and QMD through `timeout` or `gtimeout`. If no bounded runner is available,
+  fail closed before starting the command and retain the queue.
 - **Keep generated state outside worktrees.** Refresh logs, pending entries, locks, and fallback QMD cache live under `<shared-git-dir>/llm-wiki/`.
 
 Post-commit hook idempotency:
@@ -320,11 +323,11 @@ The post-commit script detects relevant changed files and coalesces them into on
   architecture coverage for `app/`, `src/`, `lib/`, `test/`, `tests/`, `spec/`,
   `templates/`, and `config/` changes.
 
-For `headless_agent: "codex"`, `run_refresh_agent` must use `codex exec -C "$refresh_root" "$prompt"`. Never use `claude -p`.
+For `headless_agent: "codex"`, the runtime dispatcher must use `codex exec -C "$refresh_root" "$prompt"` and never use `claude -p` or `pi -p`.
 
-For `headless_agent: "claude"`, `run_refresh_agent` must use `claude -p "$prompt" --allowedTools "Bash,Read,Edit,Write" --add-dir "$refresh_root" --max-budget-usd 0.50` from the managed worktree. Never use `codex exec`.
+For `headless_agent: "claude"`, the runtime dispatcher must use `claude -p "$prompt" --allowedTools "Bash,Read,Edit,Write" --add-dir "$refresh_root" --max-budget-usd 0.50` from the managed worktree and never use `codex exec` or `pi -p`.
 
-For `headless_agent: "pi"`, `run_refresh_agent` must use `pi -p --no-session --tools read,bash,edit,write,grep,find,ls "$prompt"` from the managed worktree. Never use `claude -p` or `codex exec`.
+For `headless_agent: "pi"`, the runtime dispatcher must use `pi -p --no-session --tools read,bash,edit,write,grep,find,ls "$prompt"` from the managed worktree and never use `claude -p` or `codex exec`.
 
 After a queued batch succeeds, run bounded `qmd update` and `qmd embed` from the managed refresh worktree with their cache outside user checkouts, then create `<wikis-root>/.sync-needed/<project-name>` when a supported sync directory exists. Failed batches retain their queue and do not index discarded work.
 
