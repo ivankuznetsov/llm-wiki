@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# LLM_WIKI_RUNNER_CAPABILITIES: drain
+
 # Transactional LLM-wiki post-commit refresh.
 #
 # Every relevant commit is queued in the shared Git directory. One worker
@@ -11,30 +13,44 @@ set -euo pipefail
 
 project_override=""
 retry_selector=""
+drain_mode=0
+
+usage() {
+  printf 'Usage: %s [--project <path>] [--drain | --retry-failed <sha|all>]\n' "$0"
+}
+
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --project)
       [ "$#" -ge 2 ] || {
-        printf 'Usage: %s [--project <path>] [--retry-failed <sha|all>]\n' "$0" >&2
+        usage >&2
         exit 2
       }
       project_override="$2"
       shift 2
       ;;
+    --drain)
+      drain_mode=1
+      shift
+      ;;
     --retry-failed)
       [ "$#" -ge 2 ] || {
-        printf 'Usage: %s [--project <path>] [--retry-failed <sha|all>]\n' "$0" >&2
+        usage >&2
         exit 2
       }
       retry_selector="$2"
       shift 2
       ;;
     *)
-      printf 'Usage: %s [--project <path>] [--retry-failed <sha|all>]\n' "$0" >&2
+      usage >&2
       exit 2
       ;;
   esac
 done
+if [ "$drain_mode" -eq 1 ] && [ -n "$retry_selector" ]; then
+  printf 'llm-wiki: --drain and --retry-failed are mutually exclusive\n' >&2
+  exit 2
+fi
 if [ "$retry_selector" != all ] && [ -n "$retry_selector" ] && \
    [[ ! "$retry_selector" =~ ^[0-9a-fA-F]{40,64}$ ]]; then
   printf 'llm-wiki: retry selector must be a full source SHA or all\n' >&2
@@ -149,7 +165,7 @@ run_qmd() {
 
 sha="$(git rev-parse HEAD 2>/dev/null || true)"
 [ -n "$sha" ] || exit 0
-if [ -z "$retry_selector" ]; then
+if [ "$drain_mode" -eq 0 ] && [ -z "$retry_selector" ]; then
   changed_files="$(git diff-tree --no-commit-id --name-only -r HEAD 2>/dev/null || true)"
   [ -n "$changed_files" ] || exit 0
 
@@ -391,19 +407,6 @@ restore_failed_sources() {
   printf 'llm-wiki: retrying %s restored source(s) with queued work\n' "$restored"
 }
 
-failed_sources_present() {
-  local file
-  shopt -s nullglob
-  for file in "$failed_dir"/*; do
-    if [ -f "$file" ]; then
-      shopt -u nullglob
-      return 0
-    fi
-  done
-  shopt -u nullglob
-  return 1
-}
-
 failed_source_count() {
   local path count=0
   shopt -s nullglob
@@ -413,6 +416,38 @@ failed_source_count() {
   shopt -u nullglob
   printf '%s\n' "$count"
 }
+
+recoverable_queue_temps_present() {
+  local path name queued_sha queued_sha_in_file
+  shopt -s nullglob
+  for path in "$pending_dir"/.[0-9a-fA-F]*.*; do
+    [ -f "$path" ] || continue
+    name="$(basename "$path")"
+    if [[ "$name" =~ ^\.([0-9a-fA-F]{40,64})\.[0-9]+$ ]]; then
+      queued_sha="${BASH_REMATCH[1]}"
+      queued_sha_in_file=""
+      IFS=$'\t' read -r queued_sha_in_file _ <"$path" || true
+      if [ "$queued_sha_in_file" = "$queued_sha" ]; then
+        shopt -u nullglob
+        return 0
+      fi
+    fi
+  done
+  shopt -u nullglob
+  return 1
+}
+
+# Scheduled runs are queue consumers. Avoid taking the shared Git-ref lock or
+# preparing cache state when there is provably nothing they can consume. A
+# queued source must still be recovered and pinned while the circuit is open,
+# so the breaker is checked only after the worker owns the lock. The no-work
+# condition is checked again under the lock below for race safety.
+if [ "$drain_mode" -eq 1 ]; then
+  if ! pending_sources_present && ! recoverable_queue_temps_present; then
+    log_line "scheduled drain skipped; no queued sources"
+    exit 0
+  fi
+fi
 
 if ! acquire_lock; then
   log_line "refresh remains queued; worker lock was busy"
@@ -756,8 +791,19 @@ PROMPT
   return 0
 }
 
-configure_qmd_environment
 recover_queue_temps
+
+# A scheduled drain is a queue consumer, never a source-discovery trigger.
+# Check for work before pinning sources or preparing the managed worktree so an
+# idle timer cannot mutate refresh state. Circuit-blocked work is deliberately
+# pinned first, preserving queued commits until a later bounded retry.
+if [ "$drain_mode" -eq 1 ]; then
+  if ! pending_sources_present; then
+    log_line "scheduled drain skipped; no queued sources"
+    exit 0
+  fi
+fi
+
 if ! pin_queued_sources; then
   open_source_pin_circuit
   if [ -n "$retry_selector" ]; then
@@ -778,6 +824,10 @@ elif [ -f "$breaker_file" ]; then
 elif open_backlog_circuit_if_needed; then
   exit 0
 fi
+if ! pending_sources_present; then
+  exit 0
+fi
+configure_qmd_environment
 if ! prepare_refresh_worktree; then
   log_line "ERROR: could not prepare managed refresh worktree; queue retained"
   if [ -n "$retry_selector" ]; then

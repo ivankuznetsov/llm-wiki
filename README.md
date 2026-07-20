@@ -164,12 +164,17 @@ When present, `llm-wiki` searches a main cross-project wiki before creating or u
 
 Only one agent owns scheduled refresh automation and post-commit wiki maintenance. The first agent to run `bootstrap` becomes the default headless maintainer, recorded in `.llm-wiki/config.json`.
 
-- Claude Code headless automation uses `claude -p ...`
-- Codex headless automation uses `codex exec -C <project-root> ...`
-- Pi headless automation uses `pi -p --no-session --tools read,bash,edit,write,grep,find,ls ...`
+- Claude Code headless automation uses `claude -p ...` from the managed refresh worktree.
+- Codex headless automation uses `codex exec -C <managed-refresh-worktree> ...`.
+- Pi headless automation uses `pi -p --no-session --tools read,bash,edit,write,grep,find,ls ...` from the managed refresh worktree.
 - All automation paths search the project wiki and any detected main cross-project wiki.
 - Scheduler and post-commit entries use managed markers and stable project slugs so repeated bootstraps do not create duplicate refresh jobs.
-- Post-commit maintenance never writes into a user checkout. Relevant commits
+- The scheduled timer is only a queue drainer. It never infers work from the
+  scheduler checkout's `HEAD`; an empty queue or open circuit causes zero
+  provider launches and no managed worktree preparation. The wrapper executes
+  only runners carrying the canonical drain-capability marker, so stale shared
+  or checkout-local scripts fail closed with upgrade guidance.
+- Scheduled and post-commit maintenance never write into a user checkout. Relevant commits
   are coalesced in the shared Git directory and refreshed transactionally on the
   local `llm-wiki/refresh` branch through a disposable managed worktree. A
   canonical runner in that shared Git directory serves every linked worktree,

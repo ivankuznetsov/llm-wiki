@@ -6,6 +6,21 @@ upgrade="$plugin_root/skills/upgrade/scripts/upgrade-project.sh"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
+# Every bundled script path documented by bootstrap must resolve from the
+# skill directory. This catches references that accidentally omit ../../.
+bootstrap_skill="$plugin_root/skills/bootstrap/SKILL.md"
+mapfile -t bootstrap_template_refs < <(
+  grep -oE '(\.\./)+templates/[[:alnum:]_.-]+\.sh|templates/[[:alnum:]_.-]+\.sh' \
+    "$bootstrap_skill"
+)
+test "${#bootstrap_template_refs[@]}" -gt 0
+for canonical_template in refresh-wiki post-commit-refresh compile-log; do
+  grep -Fq "\`../../templates/$canonical_template.sh\`" "$bootstrap_skill"
+done
+for template_ref in "${bootstrap_template_refs[@]}"; do
+  test -f "$(dirname "$bootstrap_skill")/$template_ref"
+done
+
 project="$tmp/project"
 git init -q -b main "$project"
 git -C "$project" config user.email test@example.invalid
@@ -21,8 +36,14 @@ cat >"$project/.llm-wiki/config.json" <<'JSON'
 }
 JSON
 printf '#!/usr/bin/env bash\necho old refresh\n' >"$project/.llm-wiki/post-commit-refresh.sh"
+cat >"$project/.llm-wiki/refresh-wiki.sh" <<'LEGACY_REFRESH'
+#!/usr/bin/env bash
+project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+codex exec -C "$project_root" 'write directly into this checkout'
+LEGACY_REFRESH
 printf '#!/usr/bin/env bash\necho old compiler\n' >"$project/.llm-wiki/compile-log.sh"
-chmod +x "$project/.llm-wiki/post-commit-refresh.sh" "$project/.llm-wiki/compile-log.sh"
+chmod +x "$project/.llm-wiki/refresh-wiki.sh" \
+  "$project/.llm-wiki/post-commit-refresh.sh" "$project/.llm-wiki/compile-log.sh"
 cat >"$project/wiki/log.md" <<'MARKDOWN'
 # Wiki Changelog
 
@@ -57,17 +78,21 @@ check_status=$?
 set -e
 test "$check_status" -eq 10
 printf '%s\n' "$check_output" | grep -Fq 'upgrade available'
+printf '%s\n' "$check_output" | grep -Fq '.llm-wiki/refresh-wiki.sh'
+grep -Fq 'codex exec -C' "$project/.llm-wiki/refresh-wiki.sh"
 grep -Fq 'old refresh' "$project/.llm-wiki/post-commit-refresh.sh"
 
 apply_output="$("$upgrade" --project "$project")"
 printf '%s\n' "$apply_output" | grep -Fq 'upgrade complete'
 common_dir="$(git -C "$project" rev-parse --path-format=absolute --git-common-dir)"
+cmp -s "$plugin_root/templates/refresh-wiki.sh" "$project/.llm-wiki/refresh-wiki.sh"
 cmp -s "$plugin_root/templates/post-commit-refresh.sh" "$project/.llm-wiki/post-commit-refresh.sh"
 cmp -s "$plugin_root/templates/compile-log.sh" "$project/.llm-wiki/compile-log.sh"
 cmp -s "$plugin_root/templates/post-commit-refresh.sh" "$common_dir/llm-wiki/post-commit-refresh.sh"
 cmp -s "$plugin_root/templates/compile-log.sh" "$common_dir/llm-wiki/compile-log.sh"
 cmp -s "$project/.llm-wiki/config.json" "$common_dir/llm-wiki/config.json"
 test -x "$project/.llm-wiki/post-commit-refresh.sh"
+test -x "$project/.llm-wiki/refresh-wiki.sh"
 test -x "$project/.llm-wiki/compile-log.sh"
 test -x "$common_dir/llm-wiki/post-commit-refresh.sh"
 test -x "$common_dir/llm-wiki/compile-log.sh"
@@ -124,9 +149,44 @@ test "$(git -C "$project" status --porcelain=v1)" = "$checkout_status_before"
 # The shared hook runner must protect linked worktrees that still contain an
 # older checkout-local script. One project upgrade updates the common runtime;
 # commits from stale branches must not execute their stale copy.
-linked="$tmp/linked-worktree"
+linked="$tmp/linked scheduler worktree"
 old_runner_marker="$tmp/old-runner-ran"
 git -C "$project" worktree add -q -b linked-runtime "$linked" main
+
+# A repository-wide upgrade must replace legacy scheduler writers in every
+# registered, bootstrapped worktree without disturbing its unrelated dirty
+# tracked or untracked files. Invoke from the primary worktree to exercise the
+# cross-worktree migration.
+cat >"$linked/.llm-wiki/refresh-wiki.sh" <<'LEGACY_LINKED_REFRESH'
+#!/usr/bin/env bash
+codex exec -C . 'write directly into this linked checkout'
+LEGACY_LINKED_REFRESH
+chmod +x "$linked/.llm-wiki/refresh-wiki.sh"
+printf 'linked dirty tracked bytes\n' >>"$linked/wiki/index.md"
+printf 'linked dirty untracked bytes\n' >"$linked/local-notes.txt"
+linked_index_before="$(cksum "$linked/wiki/index.md")"
+linked_notes_before="$(cksum "$linked/local-notes.txt")"
+linked_upgrade_output="$("$upgrade" --project "$project")"
+printf '%s\n' "$linked_upgrade_output" | grep -Fq \
+  "linked worktree scheduler wrapper: $linked/.llm-wiki/refresh-wiki.sh"
+cmp -s "$plugin_root/templates/refresh-wiki.sh" \
+  "$linked/.llm-wiki/refresh-wiki.sh"
+test -x "$linked/.llm-wiki/refresh-wiki.sh"
+test "$(cksum "$linked/wiki/index.md")" = "$linked_index_before"
+test "$(cksum "$linked/local-notes.txt")" = "$linked_notes_before"
+"$upgrade" --check --project "$project" | grep -Fq 'project structure is current'
+
+# Registered worktrees without the managed directories are not bootstrapped;
+# an upgrade must not create .llm-wiki or wiki in them.
+unbootstrapped_linked="$tmp/unbootstrapped linked worktree"
+git -C "$project" worktree add -q -b unbootstrapped-linked \
+  "$unbootstrapped_linked" main
+rm -rf "$unbootstrapped_linked/.llm-wiki" "$unbootstrapped_linked/wiki"
+"$upgrade" --project "$project" | grep -Fq 'already current'
+test ! -e "$unbootstrapped_linked/.llm-wiki"
+test ! -e "$unbootstrapped_linked/wiki"
+git -C "$project" worktree remove --force "$unbootstrapped_linked"
+
 cat >"$linked/.llm-wiki/post-commit-refresh.sh" <<'OLD_RUNNER'
 #!/usr/bin/env bash
 touch "${OLD_RUNNER_MARKER:?}"
@@ -157,6 +217,7 @@ git -C "$project" worktree remove --force "$linked"
 
 state_before="$(
   cksum \
+    "$project/.llm-wiki/refresh-wiki.sh" \
     "$project/.llm-wiki/post-commit-refresh.sh" \
     "$project/.llm-wiki/compile-log.sh" \
     "$common_dir/llm-wiki/post-commit-refresh.sh" \
@@ -169,6 +230,7 @@ second_output="$("$upgrade" --project "$project")"
 printf '%s\n' "$second_output" | grep -Fq 'already current'
 state_after="$(
   cksum \
+    "$project/.llm-wiki/refresh-wiki.sh" \
     "$project/.llm-wiki/post-commit-refresh.sh" \
     "$project/.llm-wiki/compile-log.sh" \
     "$common_dir/llm-wiki/post-commit-refresh.sh" \

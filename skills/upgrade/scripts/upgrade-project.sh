@@ -175,8 +175,9 @@ fi
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 plugin_root="$(cd "$script_dir/../../.." && pwd)"
 post_template="$plugin_root/templates/post-commit-refresh.sh"
+refresh_template="$plugin_root/templates/refresh-wiki.sh"
 compile_template="$plugin_root/templates/compile-log.sh"
-for template in "$post_template" "$compile_template"; do
+for template in "$post_template" "$refresh_template" "$compile_template"; do
   if [ ! -f "$template" ]; then
     printf 'llm-wiki: bundled template missing: %s\n' "$template" >&2
     exit 1
@@ -447,6 +448,43 @@ acquire_refresh_lock() {
   done
 }
 
+collect_linked_refresh_upgrades() {
+  local record worktree_path
+  local worktree_list="$tmp_dir/worktree-list"
+  linked_refresh_upgrades=()
+  git -C "$root" worktree list --porcelain -z >"$worktree_list"
+  while IFS= read -r -d '' record; do
+    case "$record" in
+      worktree\ *) worktree_path="${record#worktree }" ;;
+      *) continue ;;
+    esac
+    [ "$worktree_path" != "$root" ] || continue
+    [ "$worktree_path" != "$shared_state_dir/refresh-worktree" ] || continue
+    [ -d "$worktree_path/.llm-wiki" ] || continue
+    [ ! -L "$worktree_path/.llm-wiki" ] || continue
+    [ -d "$worktree_path/wiki" ] || continue
+    if [ ! -x "$worktree_path/.llm-wiki/refresh-wiki.sh" ] || \
+       ! cmp -s "$refresh_template" "$worktree_path/.llm-wiki/refresh-wiki.sh"; then
+      linked_refresh_upgrades+=("$worktree_path")
+    fi
+  done <"$worktree_list"
+}
+
+append_linked_refresh_changes() {
+  local worktree_path change existing item
+  for worktree_path in "${linked_refresh_upgrades[@]}"; do
+    change="linked worktree scheduler wrapper: $worktree_path/.llm-wiki/refresh-wiki.sh"
+    existing=0
+    for item in "${changes[@]}"; do
+      if [ "$item" = "$change" ]; then
+        existing=1
+        break
+      fi
+    done
+    [ "$existing" -eq 1 ] || changes+=("$change")
+  done
+}
+
 if [ "$config_needs_create" -eq 1 ]; then
   rendered_config="$tmp_dir/config.json"
   if [ "$config_from_shared" -eq 1 ]; then
@@ -472,6 +510,15 @@ if [ ! -x "$root/.llm-wiki/post-commit-refresh.sh" ] || \
   post_needs_upgrade=1
   changes+=(".llm-wiki/post-commit-refresh.sh")
 fi
+refresh_needs_upgrade=0
+if [ ! -x "$root/.llm-wiki/refresh-wiki.sh" ] || \
+   ! cmp -s "$refresh_template" "$root/.llm-wiki/refresh-wiki.sh"; then
+  refresh_needs_upgrade=1
+  changes+=(".llm-wiki/refresh-wiki.sh")
+fi
+linked_refresh_upgrades=()
+collect_linked_refresh_upgrades
+append_linked_refresh_changes
 compile_needs_upgrade=0
 if [ ! -x "$root/.llm-wiki/compile-log.sh" ] || \
    ! cmp -s "$compile_template" "$root/.llm-wiki/compile-log.sh"; then
@@ -526,6 +573,12 @@ if ! pin_existing_queued_sources; then
   exit 1
 fi
 
+# Re-enumerate registered worktrees under the shared refresh lock. A newly
+# attached bootstrapped worktree must receive the same canonical scheduler
+# wrapper during this repository-wide upgrade.
+collect_linked_refresh_upgrades
+append_linked_refresh_changes
+
 if [ "${#changes[@]}" -eq 0 ]; then
   printf 'llm-wiki: already current: %s\n' "$root"
   exit 0
@@ -538,6 +591,14 @@ fi
 if [ "$post_needs_upgrade" -eq 1 ]; then
   install -m 0755 "$post_template" "$root/.llm-wiki/post-commit-refresh.sh"
 fi
+if [ "$refresh_needs_upgrade" -eq 1 ]; then
+  install -m 0755 "$refresh_template" "$root/.llm-wiki/refresh-wiki.sh"
+fi
+for worktree_path in "${linked_refresh_upgrades[@]}"; do
+  [ -d "$worktree_path/.llm-wiki" ] || continue
+  install -m 0755 "$refresh_template" \
+    "$worktree_path/.llm-wiki/refresh-wiki.sh"
+done
 if [ "$compile_needs_upgrade" -eq 1 ]; then
   install -m 0755 "$compile_template" "$root/.llm-wiki/compile-log.sh"
 fi

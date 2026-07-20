@@ -38,8 +38,9 @@ not a migration failure.
 The script upgrades only managed structure:
 
 - `.llm-wiki/post-commit-refresh.sh`
+- `.llm-wiki/refresh-wiki.sh`
 - `.llm-wiki/compile-log.sh`
-- canonical copies of both scripts under
+- canonical copies of the post-commit runner and compiler under
   `$(git rev-parse --git-common-dir)/llm-wiki/` for all linked worktrees
 - canonical shared owner config and keepalive refs for existing queued commits
 - a missing `.llm-wiki/config.json` when live or historical evidence identifies
@@ -52,11 +53,13 @@ runner receives the committing worktree through `--project`, reads its preserved
 `headless_agent` from the shared canonical config, and dispatches to exactly one
 of Codex, Claude Code, or Pi from the managed refresh worktree. The
 checkout-local copy remains a manual entrypoint and compatibility fallback.
+The scheduled wrapper invokes that canonical runner with `--drain`; it never
+launches a provider for an empty queue and never writes into a user checkout.
 
 ## Safety Contract
 
 - Preserve unrelated tracked and untracked project changes.
-- Overwrite only the two llm-wiki-managed scripts listed above.
+- Overwrite only the three llm-wiki-managed scripts listed above.
 - Replace or deduplicate only the marked post-commit hook block; preserve all
   unmarked hook logic and refuse unmatched markers.
 - Preserve all hand-written legacy changelog prose while introducing the
