@@ -32,10 +32,13 @@ jobs:
       - uses: actions/checkout@v4
       - name: Validate scripts
         run: |
+          bash -n templates/refresh-wiki.sh
           bash -n templates/post-commit-refresh.sh
           bash -n templates/compile-log.sh
           bash -n skills/upgrade/scripts/upgrade-project.sh
       - name: Exercise transactional post-commit refresh
         run: bash test/post-commit-refresh-test.sh
+      - name: Exercise safe scheduled queue drain
+        run: bash test/scheduled-refresh-test.sh
       - name: Exercise project structure upgrade
         run: bash test/upgrade-project-test.sh

@@ -4,6 +4,33 @@ All notable changes to **llm-wiki** are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.15] - 2026-07-20
+
+### Fixed
+
+- **Scheduled refreshes no longer dirty user checkouts.** The managed daily
+  entrypoint now drains only work already queued by post-commit hooks through
+  the canonical transactional runner and disposable `llm-wiki/refresh`
+  worktree. It never enqueues the scheduler checkout's `HEAD`, and an empty
+  queue or open circuit launches no subscription-backed provider. Both shared
+  and checkout-local runner candidates must advertise the canonical inert drain
+  capability marker; legacy scripts that ignore arguments fail closed.
+- **Legacy direct writers are upgraded.** Project upgrade checks now flag a
+  missing or stale `.llm-wiki/refresh-wiki.sh` and replace provider-specific
+  scripts that ran Codex, Claude Code, or Pi inside the project root while
+  preserving unrelated tracked and untracked work.
+
+### Upgrade existing projects
+
+After installing this release, run the matching project upgrade once in every
+bootstrapped repository so existing daily timers use the safe queue drainer:
+
+```text
+Claude Code: /llm-wiki:upgrade
+Codex:       $llm-wiki:upgrade
+Pi:          /skill:wiki-upgrade
+```
+
 ## [0.1.14] - 2026-07-18
 
 ### Fixed
