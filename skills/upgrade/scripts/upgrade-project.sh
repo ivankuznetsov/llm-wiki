@@ -358,8 +358,10 @@ render_migrated_log() {
 }
 
 pin_existing_queued_sources() {
-  local path name queued_sha update_line
+  local path name queued_sha update_line batch_size batch_count=0
   local updates="$tmp_dir/source-pin-updates" transaction="$tmp_dir/source-pins"
+  batch_size="${LLM_WIKI_MAX_SOURCE_PIN_BATCH:-64}"
+  [[ "$batch_size" =~ ^[1-9][0-9]*$ ]] || batch_size=64
   {
     shopt -s nullglob
     for path in \
@@ -390,14 +392,23 @@ pin_existing_queued_sources() {
     done
     shopt -u nullglob
   } | LC_ALL=C sort -u >"$updates"
-  {
-    printf 'start\n'
-    while IFS= read -r update_line; do
-      printf '%s\n' "$update_line"
-    done <"$updates"
-    printf 'commit\n'
-  } >"$transaction"
-  git -C "$root" update-ref --stdin <"$transaction"
+  : >"$transaction"
+  while IFS= read -r update_line; do
+    if [ "$batch_count" -eq 0 ]; then
+      printf 'start\n' >"$transaction"
+    fi
+    printf '%s\n' "$update_line" >>"$transaction"
+    batch_count=$((batch_count + 1))
+    if [ "$batch_count" -ge "$batch_size" ]; then
+      printf 'commit\n' >>"$transaction"
+      git -C "$root" update-ref --stdin <"$transaction" || return 1
+      batch_count=0
+    fi
+  done <"$updates"
+  if [ "$batch_count" -gt 0 ]; then
+    printf 'commit\n' >>"$transaction"
+    git -C "$root" update-ref --stdin <"$transaction"
+  fi
 }
 
 process_identity() {

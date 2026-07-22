@@ -192,11 +192,15 @@ Only one agent owns scheduled refresh automation and post-commit wiki maintenanc
   bounded changed-path context, so concurrent hooks cannot turn a historical
   backlog into an unbounded sequence of subscription runs. A scheduled drain
   may consume up to three bounded batches while holding the machine-wide lock.
-  Override these
-  defaults with `LLM_WIKI_MAX_AUTO_PENDING`, `LLM_WIKI_MAX_BATCH_SOURCES`,
+  Override these defaults with `LLM_WIKI_MAX_AUTO_PENDING`,
+  `LLM_WIKI_MAX_BATCH_SOURCES`, `LLM_WIKI_MAX_SOURCE_PIN_BATCH`,
   `LLM_WIKI_MAX_PATHS_PER_SOURCE`, and `LLM_WIKI_MAX_PATH_BYTES`.
   Queued commits are pinned under `refs/llm-wiki/sources/` until their durable
-  receipt is written. Sources that arrive outside a running batch open a visible
+  receipt is written. Pin backfills use transactions of at most 64 sources by
+  default. If a crash leaves an empty atomic queue temp, the runner reconstructs
+  it from the source commit and changed paths when both remain readable;
+  otherwise it retains the temp for operator diagnosis. Sources that arrive
+  outside a running batch open a visible
   `deferred:<count>` circuit rather than remaining silently pending.
   Atomic source-SHA receipt refs make changed and no-op acknowledgement replay-safe, and
   a compare-and-swap Git ref makes stale-lock replacement single-winner.
