@@ -4,6 +4,17 @@ All notable changes to **llm-wiki** are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.19] - 2026-07-22
+
+### Security
+
+- **Headless refresh dispatch is provider-only.** Removed the undocumented
+  `LLM_WIKI_REFRESH_CMD` arbitrary executable override from the shipped worker.
+  Production refreshes now dispatch only to the explicitly configured Codex,
+  Claude Code, or Pi provider through their fixed command names and bounded
+  argument shapes. Deterministic tests inject their stub seam only into
+  disposable test copies of the worker.
+
 ## [0.1.18] - 2026-07-22
 
 ### Fixed

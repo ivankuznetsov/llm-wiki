@@ -2,10 +2,26 @@
 set -euo pipefail
 
 plugin_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-script="$plugin_root/templates/post-commit-refresh.sh"
+production_script="$plugin_root/templates/post-commit-refresh.sh"
 compile_script="$plugin_root/templates/compile-log.sh"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
+
+# Production dispatch is intentionally limited to the configured provider
+# binaries. Inject the arbitrary-command seam only into this disposable test
+# copy so failure and concurrency paths can remain deterministic.
+script="$tmp/post-commit-refresh-test-runner.sh"
+awk '
+  { print }
+  $0 == "  local prompt=\"$1\"" {
+    print "  if [ -n \"${LLM_WIKI_REFRESH_CMD:-}\" ]; then"
+    print "    run_with_timeout \"${LLM_WIKI_REFRESH_TIMEOUT:-1800}\" \"$LLM_WIKI_REFRESH_CMD\" \"$refresh_root\" \"$prompt\" >>\"$log_file\" 2>&1"
+    print "    return $?"
+    print "  fi"
+  }
+' "$production_script" >"$script"
+chmod +x "$script"
+test "$(grep -Fc 'if [ -n "${LLM_WIKI_REFRESH_CMD:-}" ]; then' "$script")" -eq 1
 
 arg_value() {
   local file="$1" key="$2"

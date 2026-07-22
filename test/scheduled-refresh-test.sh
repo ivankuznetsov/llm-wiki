@@ -2,7 +2,7 @@
 set -euo pipefail
 
 plugin_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-post_template="$plugin_root/templates/post-commit-refresh.sh"
+production_post_template="$plugin_root/templates/post-commit-refresh.sh"
 scheduled_template="$plugin_root/templates/refresh-wiki.sh"
 tmp="$(mktemp -d)"
 race_pid=""
@@ -15,6 +15,22 @@ cleanup() {
   rm -rf "$tmp"
 }
 trap cleanup EXIT
+
+# Production dispatch is intentionally limited to the configured provider
+# binaries. Inject the arbitrary-command seam only into this disposable test
+# copy so queue and locking paths can remain deterministic.
+post_template="$tmp/post-commit-refresh-test-runner.sh"
+awk '
+  { print }
+  $0 == "  local prompt=\"$1\"" {
+    print "  if [ -n \"${LLM_WIKI_REFRESH_CMD:-}\" ]; then"
+    print "    run_with_timeout \"${LLM_WIKI_REFRESH_TIMEOUT:-1800}\" \"$LLM_WIKI_REFRESH_CMD\" \"$refresh_root\" \"$prompt\" >>\"$log_file\" 2>&1"
+    print "    return $?"
+    print "  fi"
+  }
+' "$production_post_template" >"$post_template"
+chmod +x "$post_template"
+test "$(grep -Fc 'if [ -n "${LLM_WIKI_REFRESH_CMD:-}" ]; then' "$post_template")" -eq 1
 
 wait_for_file() {
   local path="$1" attempts=100
