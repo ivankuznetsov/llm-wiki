@@ -4,6 +4,16 @@ All notable changes to **llm-wiki** are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.18] - 2026-07-22
+
+### Fixed
+
+- **Multi-batch drains outlive their own bounded work.** The Linux service now
+  allows four hours for a scheduled drain. This covers three batches where
+  each batch may use a 30-minute agent budget and two separate 15-minute QMD
+  phases, while retaining the 4 GiB memory limit, no-swap policy, and global
+  provider lock.
+
 ## [0.1.17] - 2026-07-22
 
 ### Fixed

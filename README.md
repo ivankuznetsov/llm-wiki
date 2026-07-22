@@ -192,6 +192,9 @@ Only one agent owns scheduled refresh automation and post-commit wiki maintenanc
   bounded changed-path context, so concurrent hooks cannot turn a historical
   backlog into an unbounded sequence of subscription runs. A scheduled drain
   may consume up to three bounded batches while holding the machine-wide lock.
+  Its four-hour systemd limit covers the three-batch worst case: every batch
+  independently bounds the agent at 30 minutes and each of the two QMD phases
+  at 15 minutes. The service remains capped at 4 GiB with swap disabled.
   Override these defaults with `LLM_WIKI_MAX_AUTO_PENDING`,
   `LLM_WIKI_MAX_BATCH_SOURCES`, `LLM_WIKI_MAX_SOURCE_PIN_BATCH`,
   `LLM_WIKI_MAX_PATHS_PER_SOURCE`, and `LLM_WIKI_MAX_PATH_BYTES`.
