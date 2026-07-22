@@ -45,7 +45,10 @@ grep -Fq '%t/llm-wiki-refresh.lock' "$service"
 grep -Fq "${common_dir// /\\x20}/llm-wiki/post-commit-refresh.sh" "$service"
 grep -Fq -- "--project ${project// /\\x20} --drain" "$service"
 grep -Fqx 'RandomizedDelaySec=6h' "$timer"
-! grep -Fq 'Persistent=' "$timer"
+if grep -Fq 'Persistent=' "$timer"; then
+  printf 'generated timer unexpectedly enables persistent catch-up\n' >&2
+  exit 1
+fi
 test -L "$unit_dir/timers.target.wants/$(basename "$timer")"
 if command -v systemd-analyze >/dev/null 2>&1; then
   systemd-analyze verify "$service" "$timer"
@@ -68,7 +71,10 @@ run_installer "$linked"
 test ! -e "$legacy_service"
 test ! -e "$legacy_timer"
 test ! -L "$unit_dir/timers.target.wants/$(basename "$timer")"
-! grep -Fq 'Persistent=' "$timer"
+if grep -Fq 'Persistent=' "$timer"; then
+  printf 'migrated timer unexpectedly retains persistent catch-up\n' >&2
+  exit 1
+fi
 
 LLM_WIKI_SYSTEMD_USER_DIR="$unit_dir" \
 LLM_WIKI_SKIP_SYSTEMCTL=1 \

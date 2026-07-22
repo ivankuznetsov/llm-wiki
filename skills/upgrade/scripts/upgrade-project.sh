@@ -77,6 +77,8 @@ infer_legacy_owner() {
 
   for file in "${legacy_scripts[@]}"; do
     [ -f "$file" ] || continue
+    # The pattern is intentionally literal; it detects the modern dispatcher.
+    # shellcheck disable=SC2016
     if [ "$file" = "$root/.llm-wiki/post-commit-refresh.sh" ] && \
        grep -Fq 'case "$headless_agent" in' "$file"; then
       continue
@@ -356,7 +358,7 @@ render_migrated_log() {
 }
 
 pin_existing_queued_sources() {
-  local path name queued_sha queued_branch update_line
+  local path name queued_sha update_line
   local updates="$tmp_dir/source-pin-updates" transaction="$tmp_dir/source-pins"
   {
     shopt -s nullglob
@@ -367,8 +369,7 @@ pin_existing_queued_sources() {
       [ -f "$path" ] || continue
       name="$(basename "$path")"
       queued_sha=""
-      queued_branch=""
-      IFS=$'\t' read -r queued_sha queued_branch <"$path" || true
+      IFS=$'\t' read -r queued_sha _ <"$path" || true
       # A pre-upgrade worker may have stopped after writing the atomic temp but
       # before renaming it into the visible queue. Pin only temps that the
       # runtime can recover: a strict .<sha>.<pid> name whose record starts with
