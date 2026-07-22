@@ -254,27 +254,58 @@ scheduled writer.
 
 Install the best available scheduler without prompting:
 
-- Linux with systemd user services: create `~/.config/systemd/user/llm-wiki-<project-slug>.service` and `.timer`, then run `systemctl --user daemon-reload` and `systemctl --user enable --now llm-wiki-<project-slug>.timer`.
+- Linux with systemd user services: copy
+  `../../templates/install-systemd-scheduler.sh` to
+  `.llm-wiki/install-systemd-scheduler.sh`, make it executable, and run it with
+  `--project <project-root>`. The installer resolves the repository's primary
+  worktree, so all linked worktrees share exactly one timer and one canonical
+  shared-Git runner. It migrates older units for the same repository, preserves
+  an intentionally disabled timer, and records the service name beside the
+  shared runner so post-commit hooks can hand work to the memory-bounded unit.
 - macOS with launchd: create `~/Library/LaunchAgents/com.llm-wiki.<project-slug>.plist` with a 24 hour `StartInterval`, then run `launchctl load`.
 - Other environments: install an equivalent cron entry that runs `.llm-wiki/refresh-wiki.sh` daily.
 
-Use a stable `<project-slug>` from the repository basename plus a short hash of the project root to avoid timer name collisions. Replace existing `llm-wiki-<project-slug>` scheduler files instead of adding duplicates. For cron, wrap the entry with `# BEGIN LLM WIKI <project-slug>` and `# END LLM WIKI <project-slug>` markers and replace that block on repeat bootstrap. If scheduler installation fails because the environment lacks systemd, launchd, cron, or permissions, keep `.llm-wiki/refresh-wiki.sh`, record the failure in `wiki/gaps.md`, and report the exact command the user can run.
+The Linux timer must use activation-relative daily scheduling with a randomized
+delay and must not use `Persistent=true`; missed runs never catch up in a boot
+stampede. The oneshot service uses a machine-wide nonblocking `flock`,
+`MemoryMax=4G`, and `MemorySwapMax=0`. Never create a timer per linked worktree.
+On non-systemd platforms use a stable `<project-slug>` from the repository
+identity, replace existing entries instead of adding duplicates, and serialize
+provider work across repositories. For cron, wrap the entry with
+`# BEGIN LLM WIKI <project-slug>` and `# END LLM WIKI <project-slug>` markers
+and replace that block on repeat bootstrap. If scheduler installation fails
+because the environment lacks systemd, launchd, cron, or permissions, keep
+`.llm-wiki/refresh-wiki.sh`, record the failure in `wiki/gaps.md`, and report
+the exact command the user can run.
 
 Also install post-commit wiki maintenance automation. Preserve existing hooks; do not overwrite unrelated hook logic. Install the canonical runtime in the shared Git directory and wire the common `post-commit` hook to pass the committing worktree explicitly.
 
-Install `.llm-wiki/refresh-wiki.sh`, `.llm-wiki/post-commit-refresh.sh`, and `.llm-wiki/compile-log.sh` by copying the reference scripts bundled with this skill at `../../templates/refresh-wiki.sh`, `../../templates/post-commit-refresh.sh`, and `../../templates/compile-log.sh` (resolve them relative to this SKILL.md), then `chmod +x` all three. Also copy the post-commit runner and compiler verbatim to `$(git rev-parse --git-common-dir)/llm-wiki/post-commit-refresh.sh` and `compile-log.sh`, and copy the validated project config there as `config.json`. The hook must invoke that shared runner as `post-commit-refresh.sh --project "$(git rev-parse --show-toplevel)"`, falling back to the checkout-local runner only when the shared copy is absent. This makes one bootstrap or upgrade authoritative for every linked worktree, including older branches with stale ignored `.llm-wiki` files or config. `compile-log.sh` is the single source of truth for the changelog format: it regenerates `wiki/log.md` from the append-only `wiki/log.d/*.md` fragments, and the refresh runs it before committing. (Hive's `Hive::WikiLog` delegates here, so Ruby and shell callers share one implementation.) The bundled post-commit script reads the canonical shared `headless_agent` and dispatches to exactly one provider; never customize its provider function per project. Provider, QMD, and Git ref execution requires `timeout` or `gtimeout` so every potentially stuck command is bounded. When neither is available, the worker must fail before starting a provider. A repository-wide circuit stops automatic provider launches after two consecutive failed batches or when more than 25 sources are pending by default. A worker handles at most one batch of 10 sources with bounded path context; sources arriving outside that snapshot open a `deferred:<count>` circuit. New sources continue queueing until an operator explicitly runs `.llm-wiki/post-commit-refresh.sh --retry-failed <sha|all>` once per bounded batch.
+Install `.llm-wiki/refresh-wiki.sh`, `.llm-wiki/post-commit-refresh.sh`, `.llm-wiki/compile-log.sh`, and `.llm-wiki/install-systemd-scheduler.sh` by copying the reference scripts bundled with this skill at `../../templates/refresh-wiki.sh`, `../../templates/post-commit-refresh.sh`, `../../templates/compile-log.sh`, and `../../templates/install-systemd-scheduler.sh` (resolve them relative to this SKILL.md), then `chmod +x` all four. Also copy the post-commit runner and compiler verbatim to `$(git rev-parse --git-common-dir)/llm-wiki/post-commit-refresh.sh` and `compile-log.sh`, and copy the validated project config there as `config.json`. The hook must invoke that shared runner as `post-commit-refresh.sh --project "$(git rev-parse --show-toplevel)"`, falling back to the checkout-local runner only when the shared copy is absent. This makes one bootstrap or upgrade authoritative for every linked worktree, including older branches with stale ignored `.llm-wiki` files or config. `compile-log.sh` is the single source of truth for the changelog format: it regenerates `wiki/log.md` from the append-only `wiki/log.d/*.md` fragments, and the refresh runs it before committing. (Hive's `Hive::WikiLog` delegates here, so Ruby and shell callers share one implementation.) The bundled post-commit script reads the canonical shared `headless_agent` and dispatches to exactly one provider; never customize its provider function per project. Provider, QMD, and Git ref execution requires `timeout` or `gtimeout` so every potentially stuck command is bounded. When neither is available, the worker must fail before starting a provider. A repository-wide circuit stops automatic provider launches after two consecutive failed batches or when more than 25 sources are pending by default. A worker handles at most one batch of 10 sources with bounded path context; sources arriving outside that snapshot open a `deferred:<count>` circuit. New sources continue queueing until an operator explicitly runs `.llm-wiki/post-commit-refresh.sh --retry-failed <sha|all>` once per bounded batch.
 
 Transactional refresh contract (the bundled script implements all of these; any hand-edit must keep them):
 
 - **User checkouts are read-only inputs.** Queue each relevant source SHA under `$(git rev-parse --git-common-dir)/llm-wiki/pending/` before attempting the worker lock. Never use the committing checkout or first/main checkout as an agent workspace, log destination, QMD cache, staging area, or commit target.
 - **Scheduled runs only drain.** `.llm-wiki/refresh-wiki.sh` invokes the canonical runner with `--drain`; it never enqueues `HEAD`, and an empty queue or open circuit causes zero provider launches and no managed worktree preparation.
-- **Use one managed refresh branch and disposable worktree.** Drain queued commits on local branch `llm-wiki/refresh` in `<shared-git-dir>/llm-wiki/refresh-worktree`, based/rebased on the current default branch. The agent inspects source commits with `git show`; it writes only under the managed worktree's `wiki/`.
+- **Use one published refresh branch and disposable worktree.** Drain queued
+  commits on `llm-wiki/refresh` in
+  `<shared-git-dir>/llm-wiki/refresh-worktree`. Fetch and merge both the
+  remote refresh branch and the freshly resolved remote default branch before
+  generation, then push the result to `origin/llm-wiki/refresh`. Never rewrite
+  remote history. A push rejection retains the local commit and queue for a
+  publication-only retry; a merge conflict opens a durable publication blocker
+  until an explicit retry. The agent writes only under the managed worktree's
+  `wiki/`.
 - **Seed ignored local wikis once.** When a new refresh branch has no tracked `wiki/`, copy the committing checkout's untracked local wiki into the disposable worktree before invoking the agent. Never replace an already-established refresh-branch wiki, follow a top-level `wiki` symlink, or copy any path outside `wiki/`.
 - **Serialize and coalesce.** Hold one stale-reclaimable compare-and-swap lock at `refs/llm-wiki/refresh-lock`. Its Git blob records PID, time, process-start identity, and nonce; `git update-ref <ref> <new> <old>` makes stale replacement single-winner, while ownership-checked deletion prevents an old worker from releasing a successor's lock. Check the wait deadline and sleep after every failed acquisition attempt. One worker snapshots at most 10 queued SHAs and runs one refresh agent for that batch. A busy worker leaves new queue entries intact for a later worker instead of dropping them.
 - **Receipt completed sources.** Add one exact `LLM-Wiki-Source: <sha>` commit-message paragraph when the batch creates a wiki commit, then atomically update `refs/llm-wiki/receipts/<sha>` for every successful source before queue deletion. Check receipt refs first and commit history as migration fallback before invoking the agent. This makes both changed and no-op batches replay-safe after a crash between completion and acknowledgement.
 - **Pin queued commits.** Create `refs/llm-wiki/sources/<sha>` when a source is queued and delete it in the same ref transaction that writes its durable receipt. Backfill pins for pre-upgrade pending and quarantined records. Refuse to invoke or acknowledge a batch whose selected SHA is not an available commit.
 - **Recover stale locks safely.** A live owner PID with the recorded process-start identity wins. Dead, PID-reused, or malformed owner blobs are replaceable only through the Git ref's compare-and-swap old-OID guard.
-- **Validate before committing.** Reject any tracked, untracked, or ignored change outside `wiki/`. Compile `wiki/log.md`, force-stage only `wiki/` so intentionally ignored wikis persist, and commit with both recursion guards (`HIVE_SKIP_LLM_WIKI_POST_COMMIT=1` and `git -c core.hooksPath=/dev/null`). Never push automatically.
+- **Validate before committing.** Reject any tracked, untracked, or ignored
+  change outside `wiki/`. Compile `wiki/log.md`, force-stage only `wiki/` so
+  intentionally ignored wikis persist, and commit with both recursion guards
+  (`HIVE_SKIP_LLM_WIKI_POST_COMMIT=1` and
+  `git -c core.hooksPath=/dev/null`). Push only the dedicated refresh branch;
+  never push or commit to the protected default branch.
 - **Failure is clean and bounded.** If agent execution, wiki-only validation, compilation, staging, or commit fails, force-remove the disposable managed worktree. After two consecutive failed batches by default, move the active batch to `<shared-git-dir>/llm-wiki/failed/` and open the repository-wide circuit. Continue queueing new sources without launching a provider. Never delete failed source data or automatically run a quarantined source again. User checkout bytes and branch refs must remain unchanged.
 - **Subscription use is bounded.** Run provider overrides, Codex, Claude Code,
   Pi, QMD, and Git ref operations through `timeout` or `gtimeout`. If no bounded

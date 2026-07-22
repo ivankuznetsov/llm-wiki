@@ -7,8 +7,9 @@ description: Upgrade an existing project's managed llm-wiki structure without re
 
 Upgrade the current project's managed llm-wiki files to the templates bundled
 with this installed release. This is a narrow, deterministic migration: do not
-regenerate wiki pages, switch the headless owner, run a refresh agent, update
-QMD, or reinstall the scheduler.
+regenerate wiki pages, switch the headless owner, run a refresh agent, or update
+QMD. It does reconcile the deterministic bounded scheduler because stale units
+are part of the managed project structure.
 
 ## Preconditions
 
@@ -40,6 +41,7 @@ The script upgrades only managed structure:
 - `.llm-wiki/post-commit-refresh.sh`
 - `.llm-wiki/refresh-wiki.sh`
 - `.llm-wiki/compile-log.sh`
+- `.llm-wiki/install-systemd-scheduler.sh`
 - canonical copies of the post-commit runner and compiler under
   `$(git rev-parse --git-common-dir)/llm-wiki/` for all linked worktrees
 - canonical shared owner config and keepalive refs for existing queued commits
@@ -47,6 +49,9 @@ The script upgrades only managed structure:
   one unambiguous legacy owner
 - `wiki/log.d/` and the compiled `wiki/log.md` layout
 - the marked `LLM WIKI POST-COMMIT` block in the active Git hook path
+- one bounded systemd timer for the repository primary worktree, preserving an
+  intentionally disabled timer while removing duplicate units for linked
+  worktrees in the same repository
 
 The post-commit template is identical in every project. The shared Git hook
 runner receives the committing worktree through `--project`, reads its preserved
@@ -55,11 +60,13 @@ of Codex, Claude Code, or Pi from the managed refresh worktree. The
 checkout-local copy remains a manual entrypoint and compatibility fallback.
 The scheduled wrapper invokes that canonical runner with `--drain`; it never
 launches a provider for an empty queue and never writes into a user checkout.
+On Linux, its service serializes provider work machine-wide, caps memory at
+4 GiB without swap, and uses a non-persistent randomized timer.
 
 ## Safety Contract
 
 - Preserve unrelated tracked and untracked project changes.
-- Overwrite only the three llm-wiki-managed scripts listed above.
+- Overwrite only the four llm-wiki-managed scripts listed above.
 - Replace or deduplicate only the marked post-commit hook block; preserve all
   unmarked hook logic and refuse unmatched markers.
 - Preserve all hand-written legacy changelog prose while introducing the

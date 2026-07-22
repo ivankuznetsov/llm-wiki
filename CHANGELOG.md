@@ -4,6 +4,29 @@ All notable changes to **llm-wiki** are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- **Repository-wide bounded scheduling.** Linked worktrees now resolve to one
+  primary-checkout systemd timer instead of installing path-specific timers.
+  The non-persistent, randomized timer cannot create a reboot catch-up storm;
+  its oneshot service uses a machine-wide nonblocking lock, a 4 GiB memory cap,
+  and no swap. Project upgrades migrate legacy units for the same repository
+  and preserve intentionally disabled timers.
+- **Protected default branches stay clean.** Wiki workers fetch and merge the
+  remote refresh branch plus the current remote default branch, then publish
+  only `llm-wiki/refresh`. Push failures keep the generated commit and queue for
+  publication-only retry, no-op refreshes get durable acknowledgement commits,
+  and merge conflicts open an explicit recovery marker instead of rerunning the
+  provider.
+- **Host-wide provider admission.** Post-commit and scheduled fallback workers
+  share one machine-wide OS lock, and successful scheduled runs can drain a
+  small bounded number of queued batches without opening a permanent deferred
+  circuit. The portable Ruby lock keeper clears inherited Bundler and coverage
+  loader variables before starting, so a mismatched system Ruby cannot be
+  mistaken for a busy lock.
+
 ## [0.1.15] - 2026-07-20
 
 ### Fixed

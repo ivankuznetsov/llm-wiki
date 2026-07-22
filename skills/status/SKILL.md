@@ -89,6 +89,11 @@ the user explicitly asks to update or upgrade the project-local structure.
   canonical dispatcher is clean only when exactly one managed hook block calls
   it; report missing or duplicate managed entries instead of treating the
   dispatcher itself as proof that the hook is healthy.
+- For Linux systemd, resolve the primary worktree and report healthy only when
+  the repository has one `X-LLMWikiManaged=yes` timer/service pair, the timer
+  omits `Persistent=true`, and the service contains a machine-wide lock,
+  `MemoryMax=4G`, and `MemorySwapMax=0`. Duplicate linked-worktree units or a
+  direct checkout writer mean `upgrade available`.
 - Report exactly one project upgrade command for the active agent surface:
   `/llm-wiki:upgrade` for Claude Code, `$llm-wiki:upgrade` for Codex, or
   `/skill:wiki-upgrade` for Pi. If the active surface cannot be determined,

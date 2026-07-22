@@ -5,6 +5,9 @@ plugin_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 upgrade="$plugin_root/skills/upgrade/scripts/upgrade-project.sh"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
+export HOME="$tmp/home"
+export LLM_WIKI_SKIP_SYSTEMCTL=1
+mkdir -p "$HOME"
 
 # Every bundled script path documented by bootstrap must resolve from the
 # skill directory. This catches references that accidentally omit ../../.
@@ -14,7 +17,7 @@ mapfile -t bootstrap_template_refs < <(
     "$bootstrap_skill"
 )
 test "${#bootstrap_template_refs[@]}" -gt 0
-for canonical_template in refresh-wiki post-commit-refresh compile-log; do
+for canonical_template in refresh-wiki post-commit-refresh compile-log install-systemd-scheduler; do
   grep -Fq "\`../../templates/$canonical_template.sh\`" "$bootstrap_skill"
 done
 for template_ref in "${bootstrap_template_refs[@]}"; do
@@ -88,12 +91,14 @@ common_dir="$(git -C "$project" rev-parse --path-format=absolute --git-common-di
 cmp -s "$plugin_root/templates/refresh-wiki.sh" "$project/.llm-wiki/refresh-wiki.sh"
 cmp -s "$plugin_root/templates/post-commit-refresh.sh" "$project/.llm-wiki/post-commit-refresh.sh"
 cmp -s "$plugin_root/templates/compile-log.sh" "$project/.llm-wiki/compile-log.sh"
+cmp -s "$plugin_root/templates/install-systemd-scheduler.sh" "$project/.llm-wiki/install-systemd-scheduler.sh"
 cmp -s "$plugin_root/templates/post-commit-refresh.sh" "$common_dir/llm-wiki/post-commit-refresh.sh"
 cmp -s "$plugin_root/templates/compile-log.sh" "$common_dir/llm-wiki/compile-log.sh"
 cmp -s "$project/.llm-wiki/config.json" "$common_dir/llm-wiki/config.json"
 test -x "$project/.llm-wiki/post-commit-refresh.sh"
 test -x "$project/.llm-wiki/refresh-wiki.sh"
 test -x "$project/.llm-wiki/compile-log.sh"
+test -x "$project/.llm-wiki/install-systemd-scheduler.sh"
 test -x "$common_dir/llm-wiki/post-commit-refresh.sh"
 test -x "$common_dir/llm-wiki/compile-log.sh"
 test -f "$common_dir/llm-wiki/config.json"
@@ -220,6 +225,7 @@ state_before="$(
     "$project/.llm-wiki/refresh-wiki.sh" \
     "$project/.llm-wiki/post-commit-refresh.sh" \
     "$project/.llm-wiki/compile-log.sh" \
+    "$project/.llm-wiki/install-systemd-scheduler.sh" \
     "$common_dir/llm-wiki/post-commit-refresh.sh" \
     "$common_dir/llm-wiki/compile-log.sh" \
     "$common_dir/llm-wiki/config.json" \
@@ -233,6 +239,7 @@ state_after="$(
     "$project/.llm-wiki/refresh-wiki.sh" \
     "$project/.llm-wiki/post-commit-refresh.sh" \
     "$project/.llm-wiki/compile-log.sh" \
+    "$project/.llm-wiki/install-systemd-scheduler.sh" \
     "$common_dir/llm-wiki/post-commit-refresh.sh" \
     "$common_dir/llm-wiki/compile-log.sh" \
     "$common_dir/llm-wiki/config.json" \
@@ -303,6 +310,7 @@ fixture_state() {
     .llm-wiki/refresh-wiki.sh \
     .llm-wiki/post-commit-refresh.sh \
     .llm-wiki/compile-log.sh \
+    .llm-wiki/install-systemd-scheduler.sh \
     wiki/log.md \
     .git/hooks/post-commit; do
     if [ -f "$fixture/$path" ]; then
