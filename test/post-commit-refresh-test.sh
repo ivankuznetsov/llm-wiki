@@ -794,6 +794,107 @@ grep -Fq "commit $interrupted_sha" "$interrupted_prompt"
 grep -Fq 'docs/guide.md' "$interrupted_prompt"
 test -z "$(git -C "$interrupted" status --porcelain=v1)"
 
+# A headless commit hook may not inherit the interactive user-bus variables.
+# Recover them from the runtime bus socket, and never discard the installer's
+# scheduler marker merely because one best-effort signal fails.
+headless="$tmp/headless-signal"
+headless_bin="$tmp/headless-bin"
+headless_runtime="$tmp/headless-runtime"
+headless_systemctl_log="$tmp/headless-systemctl.log"
+headless_provider_log="$tmp/headless-provider.log"
+headless_stub="$tmp/headless-refresh.sh"
+mkdir -p "$headless/.llm-wiki" "$headless/wiki/log.d" "$headless/docs" \
+  "$headless_bin" "$headless_runtime"
+git init -q -b main "$headless"
+git -C "$headless" config user.email test@example.invalid
+git -C "$headless" config user.name test
+git -C "$headless" config commit.gpgsign false
+cp "$script" "$headless/.llm-wiki/post-commit-refresh.sh"
+printf '# wiki\n' >"$headless/wiki/index.md"
+printf '# initial\n' >"$headless/docs/guide.md"
+git -C "$headless" add -A
+git -C "$headless" commit -qm init
+headless_common="$(git -C "$headless" rev-parse --path-format=absolute --git-common-dir)"
+mkdir -p "$headless_common/llm-wiki"
+printf 'llm-wiki-headless.service\n' >"$headless_common/llm-wiki/scheduler-service"
+cat >"$headless_bin/systemctl" <<'SYSTEMCTL'
+#!/usr/bin/env bash
+printf '%s|%s|%s\n' "${XDG_RUNTIME_DIR:-}" "${DBUS_SESSION_BUS_ADDRESS:-}" "$*" \
+  >>"${HEADLESS_SYSTEMCTL_LOG:?}"
+exit "${HEADLESS_SYSTEMCTL_EXIT:-0}"
+SYSTEMCTL
+cat >"$headless_stub" <<'PROVIDER'
+#!/usr/bin/env bash
+printf 'ran\n' >>"${HEADLESS_PROVIDER_LOG:?}"
+PROVIDER
+chmod +x "$headless_bin/systemctl" "$headless_stub"
+
+python3 - "$headless_runtime/bus" <<'PYTHON' &
+import socket
+import sys
+import time
+
+server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+server.bind(sys.argv[1])
+time.sleep(30)
+PYTHON
+headless_socket_pid=$!
+for _ in $(seq 1 50); do
+  [ -S "$headless_runtime/bus" ] && break
+  sleep 0.02
+done
+test -S "$headless_runtime/bus"
+printf '# signal\n' >"$headless/docs/guide.md"
+git -C "$headless" commit -qam 'docs: signal bounded worker'
+headless_first_sha="$(git -C "$headless" rev-parse HEAD)"
+env -u DBUS_SESSION_BUS_ADDRESS \
+  PATH="$headless_bin:/usr/bin:/bin" \
+  XDG_RUNTIME_DIR="$headless_runtime" \
+  HEADLESS_SYSTEMCTL_LOG="$headless_systemctl_log" \
+  HEADLESS_PROVIDER_LOG="$headless_provider_log" \
+  LLM_WIKI_REFRESH_CMD="$headless_stub" \
+  bash "$headless/.llm-wiki/post-commit-refresh.sh"
+kill "$headless_socket_pid" 2>/dev/null || true
+wait "$headless_socket_pid" 2>/dev/null || true
+grep -Fxq "$headless_runtime|unix:path=$headless_runtime/bus|--user start --no-block llm-wiki-headless.service" \
+  "$headless_systemctl_log"
+test ! -e "$headless_provider_log"
+test -e "$headless_common/llm-wiki/pending/$headless_first_sha"
+grep -Fxq 'llm-wiki-headless.service' "$headless_common/llm-wiki/scheduler-service"
+
+printf '# fallback\n' >"$headless/docs/guide.md"
+git -C "$headless" commit -qam 'docs: fall back after signal failure'
+env -u DBUS_SESSION_BUS_ADDRESS -u XDG_RUNTIME_DIR \
+  PATH="$headless_bin:/usr/bin:/bin" \
+  HEADLESS_SYSTEMCTL_EXIT=1 \
+  HEADLESS_SYSTEMCTL_LOG="$headless_systemctl_log" \
+  HEADLESS_PROVIDER_LOG="$headless_provider_log" \
+  LLM_WIKI_REFRESH_CMD="$headless_stub" \
+  LLM_WIKI_LOCK_WAIT_SECONDS=5 \
+  bash "$headless/.llm-wiki/post-commit-refresh.sh"
+grep -Fxq 'llm-wiki-headless.service' "$headless_common/llm-wiki/scheduler-service"
+grep -Fxq 'ran' "$headless_provider_log"
+test -z "$(find "$headless_common/llm-wiki/pending" -maxdepth 1 -type f ! -name '.*' -print -quit)"
+
+# wiki/log.md is a compiled projection. A commit that changes only that file
+# must not enqueue work or launch a subscription-backed provider.
+rm -f "$headless_provider_log"
+printf '# compiled only\n' >"$headless/wiki/log.md"
+git -C "$headless" add wiki/log.md
+git -C "$headless" commit -qm 'docs(wiki): compile log projection'
+compiled_sha="$(git -C "$headless" rev-parse HEAD)"
+PATH=/usr/bin:/bin \
+LLM_WIKI_SKIP_SYSTEMCTL=1 \
+HEADLESS_PROVIDER_LOG="$headless_provider_log" \
+LLM_WIKI_REFRESH_CMD="$headless_stub" \
+bash "$headless/.llm-wiki/post-commit-refresh.sh"
+test ! -e "$headless_provider_log"
+test ! -e "$headless_common/llm-wiki/pending/$compiled_sha"
+if git -C "$headless" show-ref --verify --quiet "refs/llm-wiki/sources/$compiled_sha"; then
+  echo 'compiled log-only commit was pinned as a wiki source' >&2
+  exit 1
+fi
+
 # On a host without timeout or gtimeout, fail closed before launching a provider
 # that could hang. The fake provider has its own finite sleep and the whole
 # invocation has an independent host timeout when available, so this regression
