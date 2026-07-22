@@ -69,6 +69,7 @@ run_worker() {
   LLM_WIKI_CODEX_TIMEOUT=10 \
   LLM_WIKI_LOCK_WAIT_SECONDS=5 \
   LLM_WIKI_DISABLE_FLOCK=1 \
+  BUNDLER_SETUP="$forbidden_ruby_loader" \
   RUBYOPT="-r$forbidden_ruby_loader" \
   XDG_RUNTIME_DIR="$tmp" \
     bash "$runner" --project "$project" "$@"
