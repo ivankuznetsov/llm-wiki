@@ -23,7 +23,9 @@ All notable changes to **llm-wiki** are documented here. The format follows
 - **Host-wide provider admission.** Post-commit and scheduled fallback workers
   share one machine-wide OS lock, and successful scheduled runs can drain a
   small bounded number of queued batches without opening a permanent deferred
-  circuit.
+  circuit. The portable Ruby lock keeper clears inherited Bundler and coverage
+  loader variables before starting, so a mismatched system Ruby cannot be
+  mistaken for a busy lock.
 
 ## [0.1.15] - 2026-07-20
 

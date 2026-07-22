@@ -256,7 +256,9 @@ acquire_global_provider_lock() {
 
   command -v ruby >/dev/null 2>&1 || return 1
   coproc LLM_WIKI_GLOBAL_LOCK_KEEPER {
-    ruby -e '
+    # Hooks can inherit Bundler/Coverage loader state even when PATH resolves a
+    # different system Ruby. This helper only needs Ruby's core File API.
+    RUBYOPT= RUBYLIB= ruby -e '
       lock = File.open(ARGV.fetch(0), File::RDWR | File::CREAT, 0o600)
       if lock.flock(File::LOCK_EX | File::LOCK_NB)
         STDOUT.puts("locked")

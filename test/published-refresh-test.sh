@@ -9,6 +9,10 @@ remote="$tmp/remote.git"
 project="$tmp/project"
 fake_bin="$tmp/bin"
 provider_runs="$tmp/provider-runs"
+forbidden_ruby_loader="$tmp/forbidden-ruby-loader.rb"
+
+printf 'raise "inherited Ruby loader reached portable lock keeper"\n' \
+  >"$forbidden_ruby_loader"
 
 git init -q --bare "$remote"
 git clone -q "$remote" "$project"
@@ -64,6 +68,8 @@ run_worker() {
   LLM_WIKI_SKIP_SYSTEMCTL=1 \
   LLM_WIKI_CODEX_TIMEOUT=10 \
   LLM_WIKI_LOCK_WAIT_SECONDS=5 \
+  LLM_WIKI_DISABLE_FLOCK=1 \
+  RUBYOPT="-r$forbidden_ruby_loader" \
   XDG_RUNTIME_DIR="$tmp" \
     bash "$runner" --project "$project" "$@"
 }
