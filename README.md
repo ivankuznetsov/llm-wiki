@@ -168,7 +168,10 @@ Only one agent owns scheduled refresh automation and post-commit wiki maintenanc
 - Codex headless automation uses `codex exec -C <managed-refresh-worktree> ...`.
 - Pi headless automation uses `pi -p --no-session --tools read,bash,edit,write,grep,find,ls ...` from the managed refresh worktree.
 - All automation paths search the project wiki and any detected main cross-project wiki.
-- Scheduler and post-commit entries use managed markers and stable project slugs so repeated bootstraps do not create duplicate refresh jobs.
+- One repository owns one managed timer, even when it has many linked
+  worktrees. The Linux service serializes provider work machine-wide, caps it
+  at 4 GiB without swap, and deliberately does not catch up missed timers after
+  a reboot.
 - The scheduled timer is only a queue drainer. It never infers work from the
   scheduler checkout's `HEAD`; an empty queue or open circuit causes zero
   provider launches and no managed worktree preparation. The wrapper executes
@@ -176,7 +179,7 @@ Only one agent owns scheduled refresh automation and post-commit wiki maintenanc
   or checkout-local scripts fail closed with upgrade guidance.
 - Scheduled and post-commit maintenance never write into a user checkout. Relevant commits
   are coalesced in the shared Git directory and refreshed transactionally on the
-  local `llm-wiki/refresh` branch through a disposable managed worktree. A
+  dedicated `llm-wiki/refresh` branch through a disposable managed worktree. A
   canonical runner in that shared Git directory serves every linked worktree,
   with one canonical owner config, so upgrading once cannot leave older branches
   executing stale local scripts or selecting a stale provider.
@@ -187,7 +190,9 @@ Only one agent owns scheduled refresh automation and post-commit wiki maintenanc
   `llm-wiki/failed/`. A queue above 25 sources also opens the circuit before a
   provider starts. Each worker runs at most one batch of 10 sources, with
   bounded changed-path context, so concurrent hooks cannot turn a historical
-  backlog into an unbounded sequence of subscription runs. Override these
+  backlog into an unbounded sequence of subscription runs. A scheduled drain
+  may consume up to three bounded batches while holding the machine-wide lock.
+  Override these
   defaults with `LLM_WIKI_MAX_AUTO_PENDING`, `LLM_WIKI_MAX_BATCH_SOURCES`,
   `LLM_WIKI_MAX_PATHS_PER_SOURCE`, and `LLM_WIKI_MAX_PATH_BYTES`.
   Queued commits are pinned under `refs/llm-wiki/sources/` until their durable
@@ -208,8 +213,11 @@ Only one agent owns scheduled refresh automation and post-commit wiki maintenanc
   sources remain; only the final successful batch clears the circuit. A failed
   retry leaves it open. Pass a full source SHA instead of `all` to restore one
   quarantined record.
-- The refresh branch is intentionally local and is never pushed automatically;
-  operators can inspect, merge, or open a PR from it on their normal schedule.
+- The refresh branch is published to `origin/llm-wiki/refresh`; protected
+  `main` remains clean. Workers fetch and merge both the remote refresh branch
+  and the current remote default branch before publishing. Push rejection or a
+  merge conflict retains the queue and generated commit for safe retry without
+  rewriting history.
 
 ## Update Status
 

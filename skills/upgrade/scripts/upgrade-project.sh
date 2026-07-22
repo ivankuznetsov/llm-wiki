@@ -177,7 +177,8 @@ plugin_root="$(cd "$script_dir/../../.." && pwd)"
 post_template="$plugin_root/templates/post-commit-refresh.sh"
 refresh_template="$plugin_root/templates/refresh-wiki.sh"
 compile_template="$plugin_root/templates/compile-log.sh"
-for template in "$post_template" "$refresh_template" "$compile_template"; do
+scheduler_template="$plugin_root/templates/install-systemd-scheduler.sh"
+for template in "$post_template" "$refresh_template" "$compile_template" "$scheduler_template"; do
   if [ ! -f "$template" ]; then
     printf 'llm-wiki: bundled template missing: %s\n' "$template" >&2
     exit 1
@@ -516,6 +517,12 @@ if [ ! -x "$root/.llm-wiki/refresh-wiki.sh" ] || \
   refresh_needs_upgrade=1
   changes+=(".llm-wiki/refresh-wiki.sh")
 fi
+scheduler_script_needs_upgrade=0
+if [ ! -x "$root/.llm-wiki/install-systemd-scheduler.sh" ] || \
+   ! cmp -s "$scheduler_template" "$root/.llm-wiki/install-systemd-scheduler.sh"; then
+  scheduler_script_needs_upgrade=1
+  changes+=(".llm-wiki/install-systemd-scheduler.sh")
+fi
 linked_refresh_upgrades=()
 collect_linked_refresh_upgrades
 append_linked_refresh_changes
@@ -551,6 +558,17 @@ if [ ! -x "$hook_path" ] || ! cmp -s "$rendered_hook" "$hook_path"; then
   hook_needs_upgrade=1
   changes+=("post-commit hook")
 fi
+scheduler_status=0
+"$scheduler_template" --check --project "$root" >/dev/null 2>&1 || scheduler_status=$?
+case "$scheduler_status" in
+  0) ;;
+  10) changes+=("bounded repository-wide systemd scheduler") ;;
+  20) changes+=("bounded repository-wide systemd scheduler (blocked: flock is required)") ;;
+  *)
+    printf 'llm-wiki: could not inspect the systemd scheduler\n' >&2
+    exit 1
+    ;;
+esac
 
 if [ "$mode" = check ]; then
   if [ "${#changes[@]}" -eq 0 ]; then
@@ -594,6 +612,9 @@ fi
 if [ "$refresh_needs_upgrade" -eq 1 ]; then
   install -m 0755 "$refresh_template" "$root/.llm-wiki/refresh-wiki.sh"
 fi
+if [ "$scheduler_script_needs_upgrade" -eq 1 ]; then
+  install -m 0755 "$scheduler_template" "$root/.llm-wiki/install-systemd-scheduler.sh"
+fi
 for worktree_path in "${linked_refresh_upgrades[@]}"; do
   [ -d "$worktree_path/.llm-wiki" ] || continue
   install -m 0755 "$refresh_template" \
@@ -610,6 +631,14 @@ if [ "$shared_compile_needs_upgrade" -eq 1 ]; then
 fi
 if [ "$shared_config_needs_upgrade" -eq 1 ]; then
   install -m 0644 "$canonical_config_source" "$shared_config_path"
+fi
+scheduler_apply_status=0
+"$root/.llm-wiki/install-systemd-scheduler.sh" --project "$root" || scheduler_apply_status=$?
+if [ "$scheduler_apply_status" -eq 20 ]; then
+  printf 'llm-wiki: warning: managed files were upgraded, but flock is required before the bounded systemd scheduler can be installed\n' >&2
+elif [ "$scheduler_apply_status" -ne 0 ]; then
+  printf 'llm-wiki: could not install the bounded systemd scheduler\n' >&2
+  exit "$scheduler_apply_status"
 fi
 if [ "$log_needs_migration" -eq 1 ]; then
   install -m 0644 "$compiled_log" "$root/wiki/log.md"
