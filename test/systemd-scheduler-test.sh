@@ -90,4 +90,45 @@ missing_flock_status=$?
 set -e
 test "$missing_flock_status" -eq 20
 
+# Headless upgrades may not inherit DBUS_SESSION_BUS_ADDRESS. When the user bus
+# socket exists, the installer reconstructs the environment before reloading
+# and starting its units.
+systemctl_bin="$tmp/systemctl-bin"
+runtime_dir="$tmp/runtime"
+systemctl_log="$tmp/systemctl.log"
+mkdir -p "$systemctl_bin" "$runtime_dir"
+cat >"$systemctl_bin/systemctl" <<'SYSTEMCTL'
+#!/usr/bin/env bash
+printf '%s|%s|%s\n' "${XDG_RUNTIME_DIR:-}" "${DBUS_SESSION_BUS_ADDRESS:-}" "$*" \
+  >>"${SYSTEMCTL_TEST_LOG:?}"
+SYSTEMCTL
+chmod +x "$systemctl_bin/systemctl"
+python3 - "$runtime_dir/bus" <<'PYTHON' &
+import socket
+import sys
+import time
+
+server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+server.bind(sys.argv[1])
+time.sleep(30)
+PYTHON
+socket_pid=$!
+for _ in $(seq 1 50); do
+  [ -S "$runtime_dir/bus" ] && break
+  sleep 0.02
+done
+test -S "$runtime_dir/bus"
+rm -f "$service"
+env -u DBUS_SESSION_BUS_ADDRESS \
+  PATH="$systemctl_bin:/usr/bin:/bin" \
+  XDG_RUNTIME_DIR="$runtime_dir" \
+  SYSTEMCTL_TEST_LOG="$systemctl_log" \
+  LLM_WIKI_SYSTEMD_USER_DIR="$unit_dir" \
+  LLM_WIKI_FLOCK_PATH="$(command -v flock)" \
+  "$installer" --project "$linked"
+kill "$socket_pid" 2>/dev/null || true
+wait "$socket_pid" 2>/dev/null || true
+grep -Fxq "$runtime_dir|unix:path=$runtime_dir/bus|--user daemon-reload" "$systemctl_log"
+grep -Fq '|--user stop llm-wiki-' "$systemctl_log"
+
 printf 'systemd scheduler tests passed\n'

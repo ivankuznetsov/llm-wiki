@@ -4,6 +4,32 @@ All notable changes to **llm-wiki** are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.17] - 2026-07-22
+
+### Fixed
+
+- **Headless hooks retain bounded scheduling.** Commit hooks and scheduler
+  upgrades reconstruct the user-systemd bus environment from its runtime
+  socket when interactive shell variables are absent. A failed best-effort
+  service signal keeps the installer-owned scheduler marker and falls back to
+  the existing host-wide serialized worker, so later commits still use the
+  memory-bounded service.
+- **Compiled log commits are inert.** Commits whose only changed path is the
+  generated `wiki/log.md` projection no longer enter the refresh queue or
+  launch a wiki agent. Source fragments under `wiki/log.d/` and all other wiki
+  or project changes remain refreshable.
+
+### Upgrade existing projects
+
+Run the matching project upgrade once so managed hooks and scheduler helpers
+receive the headless signaling fix:
+
+```text
+Claude Code: /llm-wiki:upgrade
+Codex:       $llm-wiki:upgrade
+Pi:          /skill:wiki-upgrade
+```
+
 ## [0.1.16] - 2026-07-22
 
 ### Fixed
