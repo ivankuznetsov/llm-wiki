@@ -448,6 +448,11 @@ pin_tree="$(git -C "$pin_upgrade" rev-parse 'HEAD^{tree}')"
 pin_sha="$(printf 'pre-upgrade queued source\n' | git -C "$pin_upgrade" commit-tree "$pin_tree")"
 interrupted_pin_sha="$(printf 'pre-upgrade interrupted source\n' | git -C "$pin_upgrade" commit-tree "$pin_tree")"
 incomplete_pin_sha="$(printf 'pre-upgrade incomplete source\n' | git -C "$pin_upgrade" commit-tree "$pin_tree")"
+extra_pin_shas=()
+for number in 1 2 3; do
+  extra_pin_shas+=("$(printf 'pre-upgrade extra source %s\n' "$number" | \
+    git -C "$pin_upgrade" commit-tree "$pin_tree")")
+done
 pin_common="$(git -C "$pin_upgrade" rev-parse --path-format=absolute --git-common-dir)"
 mkdir -p "$pin_common/llm-wiki/pending"
 printf '%s\told-branch\ndocs/guide.md\n' "$pin_sha" \
@@ -459,9 +464,45 @@ printf '%s\told-branch\ndocs/duplicate-visible.md\n' "$pin_sha" \
 printf '%s\told-branch\ndocs/duplicate-interrupted.md\n' "$interrupted_pin_sha" \
   >"$pin_common/llm-wiki/pending/.$interrupted_pin_sha.3456"
 : >"$pin_common/llm-wiki/pending/.$incomplete_pin_sha.5678"
+for extra_pin_sha in "${extra_pin_shas[@]}"; do
+  printf '%s\told-branch\ndocs/extra.md\n' "$extra_pin_sha" \
+    >"$pin_common/llm-wiki/pending/$extra_pin_sha"
+done
+pin_git_bin="$tmp/pin-git-bin"
+pin_transactions="$tmp/upgrade-pin-transactions"
+mkdir -p "$pin_git_bin"
+cat >"$pin_git_bin/git" <<'BOUNDED_UPGRADE_GIT'
+#!/usr/bin/env bash
+set -euo pipefail
+argc="$#"
+if [ "$argc" -ge 2 ] && \
+   [ "${!argc}" = --stdin ] && \
+   [ "${@: -2:1}" = update-ref ]; then
+  payload="$(mktemp)"
+  trap 'rm -f "$payload"' EXIT
+  cat >"$payload"
+  count="$(grep -c '^update refs/llm-wiki/sources/' "$payload" || true)"
+  if [ "$count" -gt 0 ]; then
+    printf '%s\n' "$count" >>"${UPGRADE_PIN_TRANSACTIONS:?}"
+  fi
+  [ "$count" -le 2 ] || exit 81
+  /usr/bin/git "$@" <"$payload"
+  exit $?
+fi
+exec /usr/bin/git "$@"
+BOUNDED_UPGRADE_GIT
+chmod +x "$pin_git_bin/git"
+PATH="$pin_git_bin:/usr/bin:/bin" \
+UPGRADE_PIN_TRANSACTIONS="$pin_transactions" \
+LLM_WIKI_MAX_SOURCE_PIN_BATCH=2 \
 "$upgrade" --project "$pin_upgrade" >/dev/null
+test "$(tr '\n' ' ' <"$pin_transactions")" = "2 2 1 "
 git -C "$pin_upgrade" show-ref --verify --quiet "refs/llm-wiki/sources/$pin_sha"
 git -C "$pin_upgrade" show-ref --verify --quiet "refs/llm-wiki/sources/$interrupted_pin_sha"
+for extra_pin_sha in "${extra_pin_shas[@]}"; do
+  git -C "$pin_upgrade" show-ref --verify --quiet \
+    "refs/llm-wiki/sources/$extra_pin_sha"
+done
 test -f "$pin_common/llm-wiki/pending/.$interrupted_pin_sha.1234"
 test -f "$pin_common/llm-wiki/pending/.$pin_sha.2345"
 test -f "$pin_common/llm-wiki/pending/.$interrupted_pin_sha.3456"

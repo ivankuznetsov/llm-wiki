@@ -4,7 +4,7 @@ All notable changes to **llm-wiki** are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.1.16] - 2026-07-22
 
 ### Fixed
 
@@ -26,6 +26,26 @@ All notable changes to **llm-wiki** are documented here. The format follows
   circuit. The portable Ruby lock keeper clears inherited Bundler and coverage
   loader variables before starting, so a mismatched system Ruby cannot be
   mistaken for a busy lock.
+- **Large backlogs remain recoverable.** Runtime and upgrade backfills now pin
+  queued source commits in configurable batches instead of one oversized Git
+  ref transaction. A later-batch failure retains the complete queue and opens
+  the existing recovery circuit for a bounded retry.
+- **Crash-left queue files are reconstructed.** When a process stops after
+  creating `pending/.<sha>.<pid>` but before writing its body, the worker
+  rebuilds the record from an available source commit and its changed paths.
+  Temps whose commit or paths cannot be read remain untouched for diagnosis.
+
+### Upgrade existing projects
+
+After installing this release, run the matching project upgrade once in every
+bootstrapped repository so the bounded repository scheduler and queue recovery
+runner replace older managed copies:
+
+```text
+Claude Code: /llm-wiki:upgrade
+Codex:       $llm-wiki:upgrade
+Pi:          /skill:wiki-upgrade
+```
 
 ## [0.1.15] - 2026-07-20
 

@@ -591,6 +591,8 @@ backlog="$tmp/backlog-budget"
 backlog_stub="$tmp/backlog-refresh.sh"
 backlog_runs="$tmp/backlog-runs"
 backlog_prompt="$tmp/backlog-prompt"
+backlog_git_bin="$tmp/backlog-git-bin"
+backlog_pin_transactions="$tmp/backlog-pin-transactions"
 mkdir -p "$backlog/.llm-wiki" "$backlog/wiki/log.d" "$backlog/docs"
 git init -q -b main "$backlog"
 git -C "$backlog" config user.email test@example.invalid
@@ -636,13 +638,34 @@ mkdir -p "$root/wiki/log.d"
 printf 'generated\n' >"$root/wiki/log.d/backlog.md"
 BACKLOG_PROVIDER
 chmod +x "$backlog_stub"
+mkdir -p "$backlog_git_bin"
+cat >"$backlog_git_bin/git" <<'BOUNDED_GIT'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "$1" = update-ref ] && [ "${2:-}" = --stdin ]; then
+  payload="$(mktemp)"
+  trap 'rm -f "$payload"' EXIT
+  cat >"$payload"
+  count="$(grep -c '^update refs/llm-wiki/sources/' "$payload" || true)"
+  if [ "$count" -gt 0 ]; then
+    printf '%s\n' "$count" >>"${BACKLOG_PIN_TRANSACTIONS:?}"
+  fi
+  [ "$count" -le 7 ] || exit 81
+  /usr/bin/git "$@" <"$payload"
+  exit $?
+fi
+exec /usr/bin/git "$@"
+BOUNDED_GIT
+chmod +x "$backlog_git_bin/git"
 
-PATH=/usr/bin:/bin \
+PATH="$backlog_git_bin:/usr/bin:/bin" \
 BACKLOG_RUNS="$backlog_runs" \
 BACKLOG_PROMPT="$backlog_prompt" \
+BACKLOG_PIN_TRANSACTIONS="$backlog_pin_transactions" \
 LLM_WIKI_REFRESH_CMD="$backlog_stub" \
 LLM_WIKI_REFRESH_TIMEOUT=5 \
 LLM_WIKI_LOCK_WAIT_SECONDS=5 \
+LLM_WIKI_MAX_SOURCE_PIN_BATCH=7 \
 bash "$backlog/.llm-wiki/post-commit-refresh.sh"
 test ! -e "$backlog_runs"
 test "$(find "$backlog_pending" -maxdepth 1 -type f ! -name '.*' | wc -l)" -eq 26
@@ -650,6 +673,7 @@ test ! -e "$backlog_pending/.$interrupted_sha.4242"
 test -e "$backlog_pending/.$incomplete_sha.4343"
 grep -Fxq 'backlog:26' "$backlog_common/llm-wiki/refresh-disabled"
 test "$(git -C "$backlog" for-each-ref --format='%(refname)' refs/llm-wiki/sources/ | wc -l)" -eq 26
+test "$(tr '\n' ' ' <"$backlog_pin_transactions")" = "7 7 7 5 "
 git -C "$backlog" reflog expire --expire=now --all
 git -C "$backlog" gc --prune=now --quiet
 while IFS= read -r source_ref; do
@@ -723,6 +747,52 @@ test "$(wc -l <"$backlog_runs")" -eq 2
 test "$(find "$backlog_pending" -maxdepth 1 -type f ! -name '.*' | wc -l)" -eq 20
 test -e "$backlog_common/llm-wiki/refresh-disabled"
 printf '%s\n' "$receipt_retry_output" | grep -Fq '20 queued and 0 quarantined source(s) remain'
+
+# A crash can leave an empty .<sha>.<pid> queue temp after the filename is
+# durable but before its record body is written. Reconstruct that record from
+# the still-available commit and process it without touching the user checkout.
+interrupted="$tmp/interrupted-recovery"
+interrupted_stub="$tmp/interrupted-refresh.sh"
+interrupted_prompt="$tmp/interrupted-prompt"
+mkdir -p "$interrupted/.llm-wiki" "$interrupted/wiki/log.d" "$interrupted/docs"
+git init -q -b main "$interrupted"
+git -C "$interrupted" config user.email test@example.invalid
+git -C "$interrupted" config user.name test
+git -C "$interrupted" config commit.gpgsign false
+cp "$script" "$interrupted/.llm-wiki/post-commit-refresh.sh"
+cp "$compile_script" "$interrupted/.llm-wiki/compile-log.sh"
+chmod +x "$interrupted/.llm-wiki/"*.sh
+printf '# wiki\n' >"$interrupted/wiki/index.md"
+printf '# initial\n' >"$interrupted/docs/guide.md"
+git -C "$interrupted" add -A
+git -C "$interrupted" commit -qm init
+printf '# interrupted source\n' >"$interrupted/docs/guide.md"
+git -C "$interrupted" commit -qam 'docs: interrupted source'
+interrupted_sha="$(git -C "$interrupted" rev-parse HEAD)"
+interrupted_common="$(git -C "$interrupted" rev-parse --path-format=absolute --git-common-dir)"
+mkdir -p "$interrupted_common/llm-wiki/pending"
+: >"$interrupted_common/llm-wiki/pending/.$interrupted_sha.12345"
+cat >"$interrupted_stub" <<'INTERRUPTED_PROVIDER'
+#!/usr/bin/env bash
+set -euo pipefail
+root="$1"
+printf '%s\n' "$2" >"${INTERRUPTED_PROMPT:?}"
+mkdir -p "$root/wiki/log.d"
+printf 'reconstructed queue record\n' >"$root/wiki/log.d/interrupted.md"
+INTERRUPTED_PROVIDER
+chmod +x "$interrupted_stub"
+PATH=/usr/bin:/bin \
+INTERRUPTED_PROMPT="$interrupted_prompt" \
+LLM_WIKI_REFRESH_CMD="$interrupted_stub" \
+LLM_WIKI_LOCK_WAIT_SECONDS=5 \
+bash "$interrupted/.llm-wiki/post-commit-refresh.sh" --drain
+test ! -e "$interrupted_common/llm-wiki/pending/.$interrupted_sha.12345"
+test ! -e "$interrupted_common/llm-wiki/pending/$interrupted_sha"
+git -C "$interrupted" show-ref --verify --quiet \
+  "refs/llm-wiki/receipts/$interrupted_sha"
+grep -Fq "commit $interrupted_sha" "$interrupted_prompt"
+grep -Fq 'docs/guide.md' "$interrupted_prompt"
+test -z "$(git -C "$interrupted" status --porcelain=v1)"
 
 # On a host without timeout or gtimeout, fail closed before launching a provider
 # that could hang. The fake provider has its own finite sleep and the whole

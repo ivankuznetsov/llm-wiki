@@ -44,7 +44,8 @@ The script upgrades only managed structure:
 - `.llm-wiki/install-systemd-scheduler.sh`
 - canonical copies of the post-commit runner and compiler under
   `$(git rev-parse --git-common-dir)/llm-wiki/` for all linked worktrees
-- canonical shared owner config and keepalive refs for existing queued commits
+- canonical shared owner config and keepalive refs for existing queued commits,
+  backfilled in bounded source-ref transactions
 - a missing `.llm-wiki/config.json` when live or historical evidence identifies
   one unambiguous legacy owner
 - `wiki/log.d/` and the compiled `wiki/log.md` layout

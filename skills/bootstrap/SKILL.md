@@ -298,7 +298,17 @@ Transactional refresh contract (the bundled script implements all of these; any 
 - **Seed ignored local wikis once.** When a new refresh branch has no tracked `wiki/`, copy the committing checkout's untracked local wiki into the disposable worktree before invoking the agent. Never replace an already-established refresh-branch wiki, follow a top-level `wiki` symlink, or copy any path outside `wiki/`.
 - **Serialize and coalesce.** Hold one stale-reclaimable compare-and-swap lock at `refs/llm-wiki/refresh-lock`. Its Git blob records PID, time, process-start identity, and nonce; `git update-ref <ref> <new> <old>` makes stale replacement single-winner, while ownership-checked deletion prevents an old worker from releasing a successor's lock. Check the wait deadline and sleep after every failed acquisition attempt. One worker snapshots at most 10 queued SHAs and runs one refresh agent for that batch. A busy worker leaves new queue entries intact for a later worker instead of dropping them.
 - **Receipt completed sources.** Add one exact `LLM-Wiki-Source: <sha>` commit-message paragraph when the batch creates a wiki commit, then atomically update `refs/llm-wiki/receipts/<sha>` for every successful source before queue deletion. Check receipt refs first and commit history as migration fallback before invoking the agent. This makes both changed and no-op batches replay-safe after a crash between completion and acknowledgement.
-- **Pin queued commits.** Create `refs/llm-wiki/sources/<sha>` when a source is queued and delete it in the same ref transaction that writes its durable receipt. Backfill pins for pre-upgrade pending and quarantined records. Refuse to invoke or acknowledge a batch whose selected SHA is not an available commit.
+- **Pin queued commits in bounded transactions.** Create
+  `refs/llm-wiki/sources/<sha>` when a source is queued and delete it in the
+  same ref transaction that writes its durable receipt. Backfill pins for
+  pre-upgrade pending and quarantined records in batches of at most 64 by
+  default (`LLM_WIKI_MAX_SOURCE_PIN_BATCH`). Refuse to invoke or acknowledge a
+  batch whose selected SHA is not an available commit.
+- **Recover interrupted queue records.** Promote a complete atomic
+  `pending/.<sha>.<pid>` record normally. When its body is incomplete but the
+  named source commit and changed paths remain readable, reconstruct the
+  visible queue record from Git. Retain unrecognized, unavailable, or unreadable
+  temps unchanged for diagnosis.
 - **Recover stale locks safely.** A live owner PID with the recorded process-start identity wins. Dead, PID-reused, or malformed owner blobs are replaceable only through the Git ref's compare-and-swap old-OID guard.
 - **Validate before committing.** Reject any tracked, untracked, or ignored
   change outside `wiki/`. Compile `wiki/log.md`, force-stage only `wiki/` so
