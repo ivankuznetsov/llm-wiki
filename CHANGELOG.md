@@ -4,6 +4,23 @@ All notable changes to **llm-wiki** are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- **Default-branch wiki conflicts recover without dirtying a checkout.** The
+  managed refresh worktree now treats the current remote default branch as
+  authoritative for conflicting generated `wiki/` hunks, while preserving
+  non-conflicting refresh history and refusing to auto-resolve any conflict
+  outside `wiki/`. Legacy base-conflict markers are retried after upgrade
+  instead of fencing the queue forever.
+- **Refresh logs are bounded.** Before provider work, logs larger than 5 MiB
+  rotate into one bounded `.1` cold archive. `LLM_WIKI_MAX_LOG_BYTES` can
+  override the cap without placing logs or temporary files in a user checkout.
+- **Scheduler upgrades handle large worktree sets.** Primary-worktree discovery
+  no longer turns an intentional first-record read into a SIGPIPE failure when
+  a repository has many linked worktrees.
+
 ## [0.1.19] - 2026-07-22
 
 ### Security

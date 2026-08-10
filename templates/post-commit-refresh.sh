@@ -164,9 +164,33 @@ max_batch_sources="$(positive_integer_or_default "${LLM_WIKI_MAX_BATCH_SOURCES:-
 max_source_pin_batch="$(positive_integer_or_default "${LLM_WIKI_MAX_SOURCE_PIN_BATCH:-64}" 64)"
 max_paths_per_source="$(positive_integer_or_default "${LLM_WIKI_MAX_PATHS_PER_SOURCE:-20}" 20)"
 max_path_bytes="$(positive_integer_or_default "${LLM_WIKI_MAX_PATH_BYTES:-200}" 200)"
+max_log_bytes="$(positive_integer_or_default "${LLM_WIKI_MAX_LOG_BYTES:-5242880}" 5242880)"
 
 log_line() {
   printf '[llm-wiki][%s] %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" >>"$log_file" 2>/dev/null || true
+}
+
+rotate_log_if_needed() {
+  local size archived_tmp retained_tmp
+  [ -f "$log_file" ] || return 0
+  size="$(wc -c <"$log_file" 2>/dev/null || printf '0')"
+  [[ "$size" =~ ^[0-9]+$ ]] || return 0
+  [ "$size" -gt "$max_log_bytes" ] || return 0
+
+  archived_tmp="$state_dir/.post-commit-refresh.log.$$.oversized"
+  retained_tmp="$state_dir/.post-commit-refresh.log.$$.retained"
+  if ! mv -f -- "$log_file" "$archived_tmp"; then
+    return 0
+  fi
+  : >"$log_file"
+  if tail -c "$max_log_bytes" "$archived_tmp" >"$retained_tmp" 2>/dev/null; then
+    mv -f -- "$retained_tmp" "$log_file.1"
+    rm -f -- "$archived_tmp"
+    log_line "rotated refresh log into a bounded ${max_log_bytes}-byte cold archive"
+  else
+    cat "$archived_tmp" >>"$log_file" 2>/dev/null || true
+    rm -f -- "$archived_tmp" "$retained_tmp"
+  fi
 }
 
 configure_qmd_environment() {
@@ -536,6 +560,14 @@ restore_failed_sources() {
   printf 'llm-wiki: retrying %s restored source(s) with queued work\n' "$restored"
 }
 
+publication_blocked_on_default_base() {
+  [ -f "$publication_blocked_file" ] || return 1
+  if grep -Eq '^kind=' "$publication_blocked_file" 2>/dev/null; then
+    return 1
+  fi
+  grep -Fqx "ref=$remote_base_ref" "$publication_blocked_file" 2>/dev/null
+}
+
 failed_source_count() {
   local path count=0
   shopt -s nullglob
@@ -584,6 +616,8 @@ if ! acquire_lock; then
   fi
   exit 0
 fi
+
+rotate_log_if_needed
 
 cleanup_refresh_worktree() {
   if git worktree list --porcelain 2>/dev/null | grep -Fqx "worktree $refresh_root"; then
@@ -686,12 +720,52 @@ sync_remote_refresh_ref() {
     }
 }
 
+merge_conflicts_are_generated_wiki_only() {
+  local path found=0
+  while IFS= read -r -d '' path; do
+    found=1
+    case "$path" in
+      wiki/*) ;;
+      *) return 1 ;;
+    esac
+  done < <(git -C "$refresh_root" diff --name-only --diff-filter=U -z)
+  [ "$found" -eq 1 ]
+}
+
+resolve_base_wiki_conflicts() {
+  local merge_ref="$1" path
+  local conflicts=()
+  mapfile -d '' -t conflicts < <(
+    git -C "$refresh_root" diff --name-only --diff-filter=U -z
+  )
+  [ "${#conflicts[@]}" -gt 0 ] || return 1
+
+  for path in "${conflicts[@]}"; do
+    if git -C "$refresh_root" cat-file -e "${merge_ref}:${path}" 2>/dev/null; then
+      git -C "$refresh_root" checkout "$merge_ref" -- "$path" || return 1
+    else
+      git -C "$refresh_root" rm -f -- "$path" >/dev/null || return 1
+    fi
+  done
+
+  HIVE_SKIP_LLM_WIKI_POST_COMMIT=1 \
+    git -C "$refresh_root" -c core.hooksPath=/dev/null \
+    commit --no-edit >>"$log_file" 2>&1
+}
+
 merge_refresh_ref() {
-  local merge_ref="$1" description="$2" blocked_tmp
+  local merge_ref="$1" description="$2" policy="${3:-strict}" blocked_tmp
   git -C "$refresh_root" merge-base --is-ancestor "$merge_ref" HEAD 2>/dev/null && return 0
   if HIVE_SKIP_LLM_WIKI_POST_COMMIT=1 \
        git -C "$refresh_root" -c core.hooksPath=/dev/null \
        merge --no-edit "$merge_ref" >>"$log_file" 2>&1; then
+    return 0
+  fi
+
+  if [ "$policy" = "authoritative-base" ] && \
+     merge_conflicts_are_generated_wiki_only && \
+     resolve_base_wiki_conflicts "$merge_ref"; then
+    log_line "resolved generated wiki conflict by preferring the current default branch"
     return 0
   fi
 
@@ -700,6 +774,8 @@ merge_refresh_ref() {
     merge --abort >>"$log_file" 2>&1 || true
   blocked_tmp="$state_dir/.publication-blocked.$$"
   {
+    printf 'kind=operator\n'
+    printf 'policy=%s\n' "$policy"
     printf 'ref=%s\n' "$merge_ref"
     printf 'description=%s\n' "$description"
     printf 'recorded_at=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -729,7 +805,7 @@ prepare_refresh_worktree() {
   if git show-ref --verify --quiet "$remote_refresh_ref"; then
     merge_refresh_ref "$remote_refresh_ref" "$refresh_remote/$refresh_branch" || return 1
   fi
-  merge_refresh_ref "$base_ref" "$base_ref" || return 1
+  merge_refresh_ref "$base_ref" "$base_ref" authoritative-base || return 1
   rm -f -- "$publication_blocked_file"
 }
 
@@ -1127,8 +1203,12 @@ elif [ -f "$breaker_file" ]; then
   log_line "automatic refresh circuit remains open; queued sources retained"
   exit 0
 elif [ -f "$publication_blocked_file" ]; then
-  log_line "automatic refresh publication remains blocked by a merge conflict; queued sources retained; run --retry-failed all after resolving the branch"
-  exit 0
+  if publication_blocked_on_default_base; then
+    log_line "retrying a default-branch wiki conflict with authoritative base reconciliation"
+  else
+    log_line "automatic refresh publication remains blocked by a merge conflict; queued sources retained; run --retry-failed all after resolving the branch"
+    exit 0
+  fi
 elif open_backlog_circuit_if_needed; then
   exit 0
 fi

@@ -18,14 +18,12 @@ done
 [ "$(uname -s 2>/dev/null || true)" = Linux ] || exit 0
 root="$(git -C "$project" rev-parse --show-toplevel 2>/dev/null || true)"
 [ -n "$root" ] || { printf 'llm-wiki: scheduler project is not a Git worktree\n' >&2; exit 1; }
-primary_root="$(
-  git -C "$root" worktree list --porcelain -z 2>/dev/null |
-    while IFS= read -r -d '' field; do
-      case "$field" in
-        worktree\ *) printf '%s\n' "${field#worktree }"; break ;;
-      esac
-    done
-)"
+primary_root=""
+while IFS= read -r -d '' field; do
+  case "$field" in
+    worktree\ *) primary_root="${field#worktree }"; break ;;
+  esac
+done < <(git -C "$root" worktree list --porcelain -z 2>/dev/null)
 [ -n "$primary_root" ] || { printf 'llm-wiki: could not resolve the repository primary worktree\n' >&2; exit 1; }
 common_dir="$(git -C "$primary_root" rev-parse --path-format=absolute --git-common-dir)"
 shared_runner="$common_dir/llm-wiki/post-commit-refresh.sh"

@@ -197,7 +197,9 @@ Only one agent owns scheduled refresh automation and post-commit wiki maintenanc
   at 15 minutes. The service remains capped at 4 GiB with swap disabled.
   Override these defaults with `LLM_WIKI_MAX_AUTO_PENDING`,
   `LLM_WIKI_MAX_BATCH_SOURCES`, `LLM_WIKI_MAX_SOURCE_PIN_BATCH`,
-  `LLM_WIKI_MAX_PATHS_PER_SOURCE`, and `LLM_WIKI_MAX_PATH_BYTES`.
+  `LLM_WIKI_MAX_PATHS_PER_SOURCE`, and `LLM_WIKI_MAX_PATH_BYTES`. The shared
+  refresh log rotates above 5 MiB into one bounded `.1` cold archive; override
+  that threshold with `LLM_WIKI_MAX_LOG_BYTES`.
   Queued commits are pinned under `refs/llm-wiki/sources/` until their durable
   receipt is written. Pin backfills use transactions of at most 64 sources by
   default. If a crash leaves an empty atomic queue temp, the runner reconstructs
@@ -222,8 +224,11 @@ Only one agent owns scheduled refresh automation and post-commit wiki maintenanc
   quarantined record.
 - The refresh branch is published to `origin/llm-wiki/refresh`; protected
   `main` remains clean. Workers fetch and merge both the remote refresh branch
-  and the current remote default branch before publishing. Push rejection or a
-  merge conflict retains the queue and generated commit for safe retry without
+  and the current remote default branch before publishing. When only generated
+  `wiki/` paths conflict with the default branch, the current default-branch
+  versions are authoritative and the provider reconciles the queued sources on
+  top. A conflict outside `wiki/`, a remote-refresh conflict, or a push
+  rejection retains the queue and generated commit for safe retry without
   rewriting history.
 
 ## Update Status
