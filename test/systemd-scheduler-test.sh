@@ -82,6 +82,32 @@ LLM_WIKI_SKIP_SYSTEMCTL=1 \
 LLM_WIKI_FLOCK_PATH="$(command -v flock)" \
   "$installer" --check --project "$linked"
 
+# A repository with enough linked-worktree output to fill the producer pipe
+# must not turn the intentional first-record read into status 141 under
+# `set -o pipefail`.
+large_git_bin="$tmp/large-git-bin"
+mkdir -p "$large_git_bin"
+cat >"$large_git_bin/git" <<'LARGE_GIT'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "${*: -4}" = 'worktree list --porcelain -z' ]; then
+  "${REAL_GIT:?}" "$@"
+  for number in $(seq 1 1000); do
+    printf 'worktree /unused/linked-%s\0HEAD %040d\0detached\0\0' \
+      "$number" "$number"
+  done
+  exit 0
+fi
+exec "${REAL_GIT:?}" "$@"
+LARGE_GIT
+chmod +x "$large_git_bin/git"
+PATH="$large_git_bin:$PATH" \
+REAL_GIT="$(command -v git)" \
+LLM_WIKI_SYSTEMD_USER_DIR="$unit_dir" \
+LLM_WIKI_SKIP_SYSTEMCTL=1 \
+LLM_WIKI_FLOCK_PATH="$(command -v flock)" \
+  "$installer" --check --project "$linked"
+
 set +e
 LLM_WIKI_SYSTEMD_USER_DIR="$unit_dir" \
 LLM_WIKI_SKIP_SYSTEMCTL=1 \

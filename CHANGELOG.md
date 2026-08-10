@@ -17,6 +17,9 @@ All notable changes to **llm-wiki** are documented here. The format follows
 - **Refresh logs are bounded.** Before provider work, logs larger than 5 MiB
   rotate into one bounded `.1` cold archive. `LLM_WIKI_MAX_LOG_BYTES` can
   override the cap without placing logs or temporary files in a user checkout.
+- **Scheduler upgrades handle large worktree sets.** Primary-worktree discovery
+  no longer turns an intentional first-record read into a SIGPIPE failure when
+  a repository has many linked worktrees.
 
 ## [0.1.19] - 2026-07-22
 
