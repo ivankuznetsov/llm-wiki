@@ -124,4 +124,99 @@ git -C "$remote" log -1 --format=%B refs/heads/llm-wiki/refresh | \
   grep -Fqx "LLM-Wiki-Source: $third_sha"
 test "$(wc -l <"$provider_runs")" -eq 3
 
+# The remote default branch is authoritative for generated wiki conflicts. A
+# stale base-conflict fence from an older runner must not wedge the queue: the
+# upgraded worker retries it, keeps the default-branch side of conflicting wiki
+# hunks, and lets the provider reconcile the newly queued source.
+refresh_writer="$tmp/refresh-writer"
+base_writer="$tmp/base-writer"
+git clone -q "$remote" "$refresh_writer"
+git -C "$refresh_writer" checkout -q llm-wiki/refresh
+git -C "$refresh_writer" config user.email test@example.com
+git -C "$refresh_writer" config user.name "LLM Wiki Test"
+printf '# stale generated wiki\n' >"$refresh_writer/wiki/index.md"
+git -C "$refresh_writer" commit -qam 'docs: stale generated wiki'
+git -C "$refresh_writer" push -qu origin llm-wiki/refresh
+
+git clone -q "$remote" "$base_writer"
+git -C "$base_writer" config user.email test@example.com
+git -C "$base_writer" config user.name "LLM Wiki Test"
+printf '# authoritative main wiki\n' >"$base_writer/wiki/index.md"
+git -C "$base_writer" commit -qam 'docs: authoritative main wiki'
+git -C "$base_writer" push -qu origin main
+
+printf '# fourth\n' >>"$project/docs/guide.md"
+git -C "$project" add docs/guide.md
+HIVE_SKIP_LLM_WIKI_POST_COMMIT=1 git -C "$project" commit -qm 'docs: reconcile base conflict'
+fourth_sha="$(git -C "$project" rev-parse HEAD)"
+cat >"$common_dir/llm-wiki/publication-blocked" <<'BLOCKED'
+ref=refs/llm-wiki/remotes/base
+description=refs/llm-wiki/remotes/base
+recorded_at=2026-01-01T00:00:00Z
+BLOCKED
+run_worker
+test "$(wc -l <"$provider_runs")" -eq 4
+test ! -e "$common_dir/llm-wiki/pending/$fourth_sha"
+test ! -e "$common_dir/llm-wiki/publication-blocked"
+git -C "$remote" show refs/heads/llm-wiki/refresh:wiki/index.md | \
+  grep -Fxq '# authoritative main wiki'
+git -C "$remote" log -1 --format=%B \
+  --fixed-strings --grep="LLM-Wiki-Source: $fourth_sha" \
+  refs/heads/llm-wiki/refresh | \
+  grep -Fqx "LLM-Wiki-Source: $fourth_sha"
+grep -Fq 'resolved generated wiki conflict by preferring the current default branch' \
+  "$common_dir/llm-wiki/post-commit-refresh.log"
+test -z "$(git -C "$project" status --porcelain=v1)"
+if git -C "$project" worktree list --porcelain | \
+  grep -Fqx "worktree $common_dir/llm-wiki/refresh-worktree"; then
+  echo 'base-conflict recovery left its managed worktree behind' >&2
+  exit 1
+fi
+
+# Large historical logs become one bounded cold archive before the next worker
+# run instead of growing forever in the shared Git directory.
+head -c 4096 /dev/zero >"$common_dir/llm-wiki/post-commit-refresh.log"
+printf '# fifth\n' >>"$project/docs/guide.md"
+git -C "$project" add docs/guide.md
+HIVE_SKIP_LLM_WIKI_POST_COMMIT=1 git -C "$project" commit -qm 'docs: rotate refresh log'
+fifth_sha="$(git -C "$project" rev-parse HEAD)"
+LLM_WIKI_MAX_LOG_BYTES=1024 run_worker
+test "$(wc -c <"$common_dir/llm-wiki/post-commit-refresh.log.1")" -le 1024
+test ! -e "$common_dir/llm-wiki/pending/$fifth_sha"
+test -z "$(git -C "$project" status --porcelain=v1)"
+
+# A conflict outside wiki/ is not generated state and therefore remains
+# operator-blocked rather than being resolved by the authoritative-base rule.
+git -C "$refresh_writer" fetch -q origin llm-wiki/refresh
+git -C "$refresh_writer" reset -q --hard origin/llm-wiki/refresh
+printf 'refresh-side readme\n' >"$refresh_writer/README.md"
+git -C "$refresh_writer" add README.md
+git -C "$refresh_writer" commit -qm 'docs: refresh-side readme'
+git -C "$refresh_writer" push -qu origin llm-wiki/refresh
+
+git -C "$base_writer" pull -q --ff-only origin main
+printf 'base-side readme\n' >"$base_writer/README.md"
+git -C "$base_writer" add README.md
+git -C "$base_writer" commit -qm 'docs: base-side readme'
+git -C "$base_writer" push -qu origin main
+
+printf '# sixth\n' >>"$project/docs/guide.md"
+git -C "$project" add docs/guide.md
+HIVE_SKIP_LLM_WIKI_POST_COMMIT=1 git -C "$project" commit -qm 'docs: retain unsafe conflict'
+sixth_sha="$(git -C "$project" rev-parse HEAD)"
+run_worker
+test "$(wc -l <"$provider_runs")" -eq 5
+test -e "$common_dir/llm-wiki/pending/$sixth_sha"
+grep -Fqx 'kind=operator' "$common_dir/llm-wiki/publication-blocked"
+grep -Fqx 'policy=authoritative-base' "$common_dir/llm-wiki/publication-blocked"
+run_worker --drain
+test "$(wc -l <"$provider_runs")" -eq 5
+test -e "$common_dir/llm-wiki/pending/$sixth_sha"
+test -z "$(git -C "$project" status --porcelain=v1)"
+if git -C "$project" worktree list --porcelain | \
+  grep -Fqx "worktree $common_dir/llm-wiki/refresh-worktree"; then
+  echo 'unsafe-conflict failure left its managed worktree behind' >&2
+  exit 1
+fi
+
 printf 'published refresh tests passed\n'

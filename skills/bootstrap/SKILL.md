@@ -292,9 +292,12 @@ Transactional refresh contract (the bundled script implements all of these; any 
   remote refresh branch and the freshly resolved remote default branch before
   generation, then push the result to `origin/llm-wiki/refresh`. Never rewrite
   remote history. A push rejection retains the local commit and queue for a
-  publication-only retry; a merge conflict opens a durable publication blocker
-  until an explicit retry. The agent writes only under the managed worktree's
-  `wiki/`.
+  publication-only retry. If the default branch conflicts only under generated
+  `wiki/`, preserve non-conflicting refresh history, take the current default-
+  branch versions of conflicting paths, and let the provider reconcile queued
+  sources on top. Any conflict outside `wiki/` or against a concurrently moved
+  remote refresh branch opens a durable publication blocker. The agent writes
+  only under the managed worktree's `wiki/`.
 - **Seed ignored local wikis once.** When a new refresh branch has no tracked `wiki/`, copy the committing checkout's untracked local wiki into the disposable worktree before invoking the agent. Never replace an already-established refresh-branch wiki, follow a top-level `wiki` symlink, or copy any path outside `wiki/`.
 - **Serialize and coalesce.** Hold one stale-reclaimable compare-and-swap lock at `refs/llm-wiki/refresh-lock`. Its Git blob records PID, time, process-start identity, and nonce; `git update-ref <ref> <new> <old>` makes stale replacement single-winner, while ownership-checked deletion prevents an old worker from releasing a successor's lock. Check the wait deadline and sleep after every failed acquisition attempt. One worker snapshots at most 10 queued SHAs and runs one refresh agent for that batch. A busy worker leaves new queue entries intact for a later worker instead of dropping them.
 - **Receipt completed sources.** Add one exact `LLM-Wiki-Source: <sha>` commit-message paragraph when the batch creates a wiki commit, then atomically update `refs/llm-wiki/receipts/<sha>` for every successful source before queue deletion. Check receipt refs first and commit history as migration fallback before invoking the agent. This makes both changed and no-op batches replay-safe after a crash between completion and acknowledgement.
@@ -325,7 +328,10 @@ Transactional refresh contract (the bundled script implements all of these; any 
   The circuit can be retried only through `.llm-wiki/post-commit-refresh.sh
   --retry-failed <sha|all>`; process one bounded batch per invocation and clear
   it only when no queued or quarantined sources remain.
-- **Keep generated state outside worktrees.** Refresh logs, pending entries, locks, and fallback QMD cache live under `<shared-git-dir>/llm-wiki/`.
+- **Keep generated state outside worktrees.** Refresh logs, pending entries,
+  locks, and fallback QMD cache live under `<shared-git-dir>/llm-wiki/`. Rotate
+  a refresh log larger than 5 MiB into one bounded `.1` cold archive before
+  provider work; `LLM_WIKI_MAX_LOG_BYTES` overrides that cap.
 
 Post-commit hook idempotency:
 
