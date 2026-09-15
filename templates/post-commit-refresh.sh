@@ -14,9 +14,10 @@ set -euo pipefail
 project_override=""
 retry_selector=""
 drain_mode=0
+sweep_mode=0
 
 usage() {
-  printf 'Usage: %s [--project <path>] [--drain | --retry-failed <sha|all>]\n' "$0"
+  printf 'Usage: %s [--project <path>] [--drain | --sweep | --retry-failed <sha|all>]\n' "$0"
 }
 
 while [ "$#" -gt 0 ]; do
@@ -31,6 +32,10 @@ while [ "$#" -gt 0 ]; do
       ;;
     --drain)
       drain_mode=1
+      shift
+      ;;
+    --sweep)
+      sweep_mode=1
       shift
       ;;
     --retry-failed)
@@ -49,6 +54,10 @@ while [ "$#" -gt 0 ]; do
 done
 if [ "$drain_mode" -eq 1 ] && [ -n "$retry_selector" ]; then
   printf 'llm-wiki: --drain and --retry-failed are mutually exclusive\n' >&2
+  exit 2
+fi
+if [ "$sweep_mode" -eq 1 ] && { [ "$drain_mode" -eq 1 ] || [ -n "$retry_selector" ]; }; then
+  printf 'llm-wiki: --sweep is mutually exclusive with --drain and --retry-failed\n' >&2
   exit 2
 fi
 if [ "$retry_selector" != all ] && [ -n "$retry_selector" ] && \
@@ -188,7 +197,7 @@ run_qmd() {
 
 sha="$(git rev-parse HEAD 2>/dev/null || true)"
 [ -n "$sha" ] || exit 0
-if [ "$drain_mode" -eq 0 ] && [ -z "$retry_selector" ]; then
+if [ "$drain_mode" -eq 0 ] && [ -z "$retry_selector" ] && [ "$sweep_mode" -eq 0 ]; then
   changed_files="$(git diff-tree --no-commit-id --name-only -r HEAD 2>/dev/null || true)"
   [ -n "$changed_files" ] || exit 0
 
@@ -1106,6 +1115,89 @@ PROMPT
   return 0
 }
 
+process_sweep_batch() {
+  local prompt compile_runner sweep_date sweep_ref refresh_head swept=0
+  local LC_ALL=C
+  sweep_date="$(date -u +%Y-%m-%d)"
+  sweep_ref="refs/llm-wiki/sweeps/$sweep_date"
+
+  prompt="$(cat <<PROMPT
+Run the scheduled maintenance sweep for this project's LLM wiki.
+
+You are running in the dedicated managed wiki-refresh worktree at ${refresh_root}.
+This worktree is based on the current default branch.
+
+Read .llm-wiki/config.json, AGENTS.md, CLAUDE.md, wiki/index.md, wiki/gaps.md,
+and recent wiki/log.md entries first. Search main_wiki_path when configured.
+Inspect recent git history on the default branch.
+
+Sweep goals:
+- Re-verify existing pages against the current code and correct stale claims.
+- Close or narrow gaps listed in wiki/gaps.md that the code now answers; add
+  newly discovered gaps.
+- Remove or merge redundant or outdated wiki content; keep [[backlinks]] valid.
+- Update wiki/index.md only when page coverage changes.
+- Add one wiki/log.d/<timestamp>-sweep.md fragment describing the sweep without
+  editing compiled wiki/log.md.
+
+Update only files under wiki/. Do not run qmd; the wrapper handles bounded index
+maintenance. Do not invent facts.
+PROMPT
+)"
+
+  if ! run_refresh_agent "$prompt"; then
+    log_line "ERROR: sweep agent failed; generated work discarded"
+    return 1
+  fi
+  wiki_only_changes || return 1
+
+  compile_runner="$refresh_root/.llm-wiki/compile-log.sh"
+  if [ ! -x "$compile_runner" ] && [ -x "$state_dir/compile-log.sh" ]; then
+    compile_runner="$state_dir/compile-log.sh"
+  fi
+  if [ -x "$compile_runner" ]; then
+    bash "$compile_runner" "$refresh_root" >>"$log_file" 2>&1 || {
+      log_line "ERROR: sweep changelog compilation failed"
+      return 1
+    }
+  else
+    log_line "WARN: compile-log.sh missing; leaving wiki/log.md unchanged"
+  fi
+  wiki_only_changes || return 1
+
+  if [ -e "$refresh_root/wiki" ] || [ -n "$(git -C "$refresh_root" ls-files -- wiki)" ]; then
+    git -C "$refresh_root" add -f -A -- wiki >>"$log_file" 2>&1 || return 1
+  fi
+  wiki_only_changes || return 1
+
+  if ! git -C "$refresh_root" diff --cached --quiet; then
+    swept=1
+    if ! HIVE_SKIP_LLM_WIKI_POST_COMMIT=1 \
+         git -C "$refresh_root" -c core.hooksPath=/dev/null \
+         commit --only -m "docs(wiki): scheduled sweep $sweep_date" \
+         -- wiki >>"$log_file" 2>&1; then
+      log_line "ERROR: sweep commit failed"
+      return 1
+    fi
+  fi
+
+  if [ "$swept" -eq 1 ] && ! publish_refresh_branch; then
+    log_line "WARN: could not publish sweep commit to $refresh_branch"
+    return 2
+  fi
+
+  refresh_head="$(git -C "$refresh_root" rev-parse HEAD)"
+  if ! run_with_timeout "${LLM_WIKI_GIT_REF_TIMEOUT:-5}" \
+       git update-ref "$sweep_ref" "$refresh_head" >>"$log_file" 2>&1; then
+    log_line "WARN: could not record sweep receipt $sweep_ref"
+  fi
+
+  rm -f -- "$failure_count_file"
+  ( cd "$refresh_root" && run_qmd update ) >>"$log_file" 2>&1 || true
+  ( cd "$refresh_root" && run_qmd embed --max-docs-per-batch 64 --max-batch-mb 64 ) >>"$log_file" 2>&1 || true
+  return 0
+}
+
 recover_queue_temps
 
 # A scheduled drain is a queue consumer, never a source-discovery trigger.
@@ -1115,6 +1207,23 @@ recover_queue_temps
 if [ "$drain_mode" -eq 1 ]; then
   if ! pending_sources_present; then
     log_line "scheduled drain skipped; no queued sources"
+    exit 0
+  fi
+fi
+
+if [ "$sweep_mode" -eq 1 ]; then
+  sweep_ref="refs/llm-wiki/sweeps/$(date -u +%Y-%m-%d)"
+  if [ "${LLM_WIKI_SWEEP_FORCE:-0}" != "1" ] && \
+     git rev-parse --verify --quiet "$sweep_ref^{commit}" >/dev/null 2>&1; then
+    log_line "scheduled sweep skipped; already completed for $(date -u +%Y-%m-%d)"
+    exit 0
+  fi
+  if [ -f "$breaker_file" ]; then
+    log_line "scheduled sweep skipped; automatic refresh circuit is open"
+    exit 0
+  fi
+  if [ -f "$publication_blocked_file" ]; then
+    log_line "scheduled sweep skipped; refresh publication remains blocked"
     exit 0
   fi
 fi
@@ -1143,7 +1252,7 @@ elif [ -f "$publication_blocked_file" ]; then
 elif open_backlog_circuit_if_needed; then
   exit 0
 fi
-if ! pending_sources_present; then
+if [ "$sweep_mode" -ne 1 ] && ! pending_sources_present; then
   exit 0
 fi
 if ! acquire_global_provider_lock; then
@@ -1171,34 +1280,42 @@ if ! seed_untracked_local_wiki; then
   exit 0
 fi
 
-drain_batch_count=0
-max_drain_batches="$(positive_integer_or_default "${LLM_WIKI_MAX_DRAIN_BATCHES:-3}" 3)"
-while snapshot_queue; do
-  batch_status=0
-  process_queue_batch || batch_status=$?
-  if [ "$batch_status" -eq 2 ]; then
-    log_line "refresh publication deferred; it will retry without opening the provider circuit"
-    if [ -n "$retry_selector" ]; then
-      printf 'llm-wiki: retry generated the refresh but publication is still deferred; see %s\n' "$log_file" >&2
-      exit 1
-    fi
-    exit 0
-  elif [ "$batch_status" -ne 0 ]; then
+if [ "$sweep_mode" -eq 1 ]; then
+  if ! process_sweep_batch; then
     record_batch_failure
-    if [ -n "$retry_selector" ]; then
-      printf 'llm-wiki: retry failed; see %s\n' "$log_file" >&2
-      exit 1
-    fi
     exit 0
   fi
-  drain_batch_count=$((drain_batch_count + 1))
-  if [ "$drain_mode" -ne 1 ] || [ "$drain_batch_count" -ge "$max_drain_batches" ]; then
-    break
-  fi
-  sleep "${LLM_WIKI_DRAIN_SETTLE_SECONDS:-1}"
-done
+  reconcile_circuit_after_success
+else
+  drain_batch_count=0
+  max_drain_batches="$(positive_integer_or_default "${LLM_WIKI_MAX_DRAIN_BATCHES:-3}" 3)"
+  while snapshot_queue; do
+    batch_status=0
+    process_queue_batch || batch_status=$?
+    if [ "$batch_status" -eq 2 ]; then
+      log_line "refresh publication deferred; it will retry without opening the provider circuit"
+      if [ -n "$retry_selector" ]; then
+        printf 'llm-wiki: retry generated the refresh but publication is still deferred; see %s\n' "$log_file" >&2
+        exit 1
+      fi
+      exit 0
+    elif [ "$batch_status" -ne 0 ]; then
+      record_batch_failure
+      if [ -n "$retry_selector" ]; then
+        printf 'llm-wiki: retry failed; see %s\n' "$log_file" >&2
+        exit 1
+      fi
+      exit 0
+    fi
+    drain_batch_count=$((drain_batch_count + 1))
+    if [ "$drain_mode" -ne 1 ] || [ "$drain_batch_count" -ge "$max_drain_batches" ]; then
+      break
+    fi
+    sleep "${LLM_WIKI_DRAIN_SETTLE_SECONDS:-1}"
+  done
 
-reconcile_circuit_after_success
+  reconcile_circuit_after_success
+fi
 
 if [ -n "$retry_selector" ]; then
   remaining_sources="$(pending_source_count)"

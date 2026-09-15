@@ -240,7 +240,7 @@ Always ensure scheduled wiki refresh automation exists for the configured `headl
 
 If the current tool is not the configured `headless_agent`, update session context for the current tool and validate/report the existing automation owner. Do not rewrite scheduler or post-commit ownership unless automation is missing, unsafe, or the user asks to repair or switch ownership.
 
-The scheduler is a queue drainer, not an independent full-wiki writer. Install
+The daily drain scheduler is a queue consumer, not an independent full-wiki writer. Install
 `.llm-wiki/refresh-wiki.sh` by copying the bundled
 `../../templates/refresh-wiki.sh` relative to this SKILL.md, then make it executable.
 Do not generate a provider-specific scheduled script. The canonical wrapper
@@ -257,7 +257,16 @@ Code, Pi, or OpenCode. With an open refresh circuit it retains the queue and lau
 provider. When work is queued and the circuit is closed, it uses the same lock,
 limits, disposable `llm-wiki/refresh` worktree, validation, and receipts as the
 post-commit path. Never restore a direct `codex exec`, `claude -p`, `pi -p`, or
-`opencode run` scheduled writer.
+`opencode run` scheduled writer for the queued-commit path.
+
+Install a second, weekly maintenance sweep in addition to the daily drain. The
+sweep is the scheduled writer: `post-commit-refresh.sh --project <root> --sweep`
+runs under the same machine-wide lock, disposable worktree, wiki-only
+validation, and provider bounds, and its prompt asks the agent to re-verify
+pages against the code, close or narrow entries in `wiki/gaps.md`, merge stale
+content, and record new uncertainty. Never make the sweep infer or drain queued
+commits, and never run more than one sweep per day (the runner deduplicates by
+`refs/llm-wiki/sweeps/<date>`; `LLM_WIKI_SWEEP_FORCE=1` overrides).
 
 Install the best available scheduler without prompting:
 
@@ -265,12 +274,13 @@ Install the best available scheduler without prompting:
   `../../templates/install-systemd-scheduler.sh` to
   `.llm-wiki/install-systemd-scheduler.sh`, make it executable, and run it with
   `--project <project-root>`. The installer resolves the repository's primary
-  worktree, so all linked worktrees share exactly one timer and one canonical
-  shared-Git runner. It migrates older units for the same repository, preserves
-  an intentionally disabled timer, and records the service name beside the
-  shared runner so post-commit hooks can hand work to the memory-bounded unit.
-- macOS with launchd: create `~/Library/LaunchAgents/com.llm-wiki.<project-slug>.plist` with a 24 hour `StartInterval`, then run `launchctl load`.
-- Other environments: install an equivalent cron entry that runs `.llm-wiki/refresh-wiki.sh` daily.
+  worktree, so all linked worktrees share exactly one daily drain timer, one
+  weekly sweep timer, and one canonical shared-Git runner. It migrates older
+  units for the same repository, preserves an intentionally disabled timer, and
+  records the service names beside the shared runner so post-commit hooks can
+  hand work to the memory-bounded unit.
+- macOS with launchd: create `~/Library/LaunchAgents/com.llm-wiki.<project-slug>.plist` with a 24 hour `StartInterval`, then run `launchctl load`; add a second agent that runs `.llm-wiki/post-commit-refresh.sh --sweep` weekly.
+- Other environments: install an equivalent cron entry that runs `.llm-wiki/refresh-wiki.sh` daily and `post-commit-refresh.sh --sweep` weekly.
 
 The Linux timer must use activation-relative daily scheduling with a randomized
 delay and must not use `Persistent=true`; missed runs never catch up in a boot

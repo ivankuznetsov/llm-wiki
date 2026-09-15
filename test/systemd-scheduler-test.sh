@@ -34,10 +34,12 @@ run_installer() {
 
 run_installer "$project"
 run_installer "$linked"
-test "$(find "$unit_dir" -maxdepth 1 -name 'llm-wiki-*.service' | wc -l)" -eq 1
-test "$(find "$unit_dir" -maxdepth 1 -name 'llm-wiki-*.timer' | wc -l)" -eq 1
-service="$(find "$unit_dir" -maxdepth 1 -name 'llm-wiki-*.service' -print -quit)"
+test "$(find "$unit_dir" -maxdepth 1 -name 'llm-wiki-*.service' | wc -l)" -eq 2
+test "$(find "$unit_dir" -maxdepth 1 -name 'llm-wiki-*.timer' | wc -l)" -eq 2
+service="$(find "$unit_dir" -maxdepth 1 -name 'llm-wiki-*.service' ! -name '*-sweep.service' -print -quit)"
 timer="${service%.service}.timer"
+sweep_service="$(find "$unit_dir" -maxdepth 1 -name 'llm-wiki-*-sweep.service' -print -quit)"
+sweep_timer="${sweep_service%.service}.timer"
 grep -Fqx 'X-LLMWikiManaged=yes' "$service"
 grep -Fqx 'MemoryMax=4G' "$service"
 grep -Fqx 'MemorySwapMax=0' "$service"
@@ -51,13 +53,25 @@ if grep -Fq 'Persistent=' "$timer"; then
   exit 1
 fi
 test -L "$unit_dir/timers.target.wants/$(basename "$timer")"
+grep -Fqx 'X-LLMWikiManaged=yes' "$sweep_service"
+grep -Fqx 'MemoryMax=4G' "$sweep_service"
+grep -Fqx 'MemorySwapMax=0' "$sweep_service"
+grep -Fqx 'TimeoutStartSec=2h' "$sweep_service"
+grep -Fq -- "--project ${project// /\\x20} --sweep" "$sweep_service"
+grep -Fqx 'RandomizedDelaySec=12h' "$sweep_timer"
+if grep -Fq 'Persistent=' "$sweep_timer"; then
+  printf 'generated sweep timer unexpectedly enables persistent catch-up\n' >&2
+  exit 1
+fi
+test -L "$unit_dir/timers.target.wants/$(basename "$sweep_timer")"
 if command -v systemd-analyze >/dev/null 2>&1; then
-  systemd-analyze verify "$service" "$timer"
+  systemd-analyze verify "$service" "$timer" "$sweep_service" "$sweep_timer"
 fi
 
 # A legacy unit for the linked checkout is folded into the canonical primary
 # unit, without re-enabling an intentionally disabled repository timer.
 rm -f "$unit_dir/timers.target.wants/$(basename "$timer")"
+rm -f "$unit_dir/timers.target.wants/$(basename "$sweep_timer")"
 legacy_service="$unit_dir/llm-wiki-linked-legacy.service"
 legacy_timer="${legacy_service%.service}.timer"
 cat >"$legacy_service" <<UNIT
@@ -72,6 +86,7 @@ run_installer "$linked"
 test ! -e "$legacy_service"
 test ! -e "$legacy_timer"
 test ! -L "$unit_dir/timers.target.wants/$(basename "$timer")"
+test ! -L "$unit_dir/timers.target.wants/$(basename "$sweep_timer")"
 if grep -Fq 'Persistent=' "$timer"; then
   printf 'migrated timer unexpectedly retains persistent catch-up\n' >&2
   exit 1

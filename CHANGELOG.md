@@ -4,6 +4,23 @@ All notable changes to **llm-wiki** are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.21] - 2026-09-15
+
+### Added
+
+- **Scheduled wiki sweep.** `post-commit-refresh.sh --sweep` runs a maintenance
+  pass independently of the commit queue: the provider re-verifies pages
+  against the code, closes or narrows `wiki/gaps.md` entries, merges stale
+  content, and records new uncertainty. It reuses the machine-wide lock,
+  disposable refresh worktree, wiki-only validation, provider bounds, and
+  publication flow of queued refreshes, and deduplicates runs with
+  `refs/llm-wiki/sweeps/<date>` (`LLM_WIKI_SWEEP_FORCE=1` overrides).
+- **Weekly sweep systemd unit.** The Linux scheduler installer now creates a
+  second oneshot service and weekly randomized timer (with a memory cap) beside
+  the daily drain, sharing the same canonical runner and host lock.
+- Contract coverage in `test/wiki-sweep-test.sh` (empty-queue run, wiki-only
+  commit, receipt, same-day dedupe, force) and updated scheduler assertions.
+
 ## [0.1.20] - 2026-09-15
 
 ### Added

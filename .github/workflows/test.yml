@@ -39,6 +39,8 @@ jobs:
           bash -n skills/upgrade/scripts/upgrade-project.sh
       - name: Exercise transactional post-commit refresh
         run: bash test/post-commit-refresh-test.sh
+      - name: Exercise scheduled wiki sweep
+        run: bash test/wiki-sweep-test.sh
       - name: Exercise protected-branch publication
         run: bash test/published-refresh-test.sh
       - name: Exercise safe scheduled queue drain
