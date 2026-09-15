@@ -2,7 +2,7 @@
 
 Bootstrap, upgrade, and query LLM-maintained project wikis before planning or implementation.
 
-**Supports Claude Code + Codex (GPT-5.5) + Pi.**
+**Supports Claude Code + Codex (GPT-5.5) + Pi + OpenCode.**
 
 ![LLM Wiki in action](assets/wiki-in-action.svg)
 
@@ -167,6 +167,7 @@ Only one agent owns scheduled refresh automation and post-commit wiki maintenanc
 - Claude Code headless automation uses `claude -p ...` from the managed refresh worktree.
 - Codex headless automation uses `codex exec -C <managed-refresh-worktree> ...`.
 - Pi headless automation uses `pi -p --no-session --tools read,bash,edit,write,grep,find,ls ...` from the managed refresh worktree.
+- OpenCode headless automation uses `opencode run --auto [--model <headless_model>] ...` from the managed refresh worktree.
 - All automation paths search the project wiki and any detected main cross-project wiki.
 - One repository owns one managed timer, even when it has many linked
   worktrees. The Linux service serializes provider work machine-wide, caps it

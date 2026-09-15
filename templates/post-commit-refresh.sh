@@ -791,11 +791,15 @@ wiki_only_changes() {
 
 run_refresh_agent() {
   local prompt="$1"
-  local headless_agent timeout_seconds owner_config
+  local headless_agent headless_model timeout_seconds owner_config
   owner_config="$canonical_config"
   [ -f "$owner_config" ] || owner_config="$committing_tree/.llm-wiki/config.json"
   headless_agent="$(
     sed -nE 's/.*"headless_agent"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' \
+      "$owner_config" 2>/dev/null | head -n 1 || true
+  )"
+  headless_model="$(
+    sed -nE 's/.*"headless_model"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' \
       "$owner_config" 2>/dev/null | head -n 1 || true
   )"
   case "$headless_agent" in
@@ -815,6 +819,13 @@ run_refresh_agent() {
       (cd "$refresh_root" && run_with_timeout "$timeout_seconds" \
         pi -p --no-session --tools read,bash,edit,write,grep,find,ls \
         "$prompt") >>"$log_file" 2>&1
+      ;;
+    opencode)
+      timeout_seconds="${LLM_WIKI_OPENCODE_TIMEOUT:-1800}"
+      local model_args=()
+      [ -n "$headless_model" ] && model_args=( --model "$headless_model" )
+      (cd "$refresh_root" && run_with_timeout "$timeout_seconds" \
+        opencode run --auto "${model_args[@]}" "$prompt") >>"$log_file" 2>&1
       ;;
     *)
       log_line "ERROR: unsupported or missing headless_agent in .llm-wiki/config.json"

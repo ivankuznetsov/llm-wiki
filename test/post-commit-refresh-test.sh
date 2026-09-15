@@ -158,7 +158,7 @@ grep -Fxq 'embed --max-docs-per-batch 64 --max-batch-mb 64' "$qmd_log"
 # committing checkout rather than the default-branch refresh worktree.
 provider_bin="$tmp/provider-bin"
 mkdir -p "$provider_bin" "$tmp/home"
-for provider in codex claude pi; do
+for provider in codex claude pi opencode; do
   cat >"$provider_bin/$provider" <<'PROVIDER'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -175,7 +175,7 @@ PROVIDER
   chmod +x "$provider_bin/$provider"
 done
 
-for owner in codex claude pi; do
+for owner in codex claude pi opencode; do
   provider_project="$tmp/provider-$owner"
   provider_run_dir="$tmp/provider-run-$owner"
   mkdir -p "$provider_run_dir"
@@ -196,7 +196,11 @@ for owner in codex claude pi; do
   printf '# initial\n' >"$provider_project/docs/guide.md"
   git -C "$provider_project" add -A
   git -C "$provider_project" commit -qm init
-  printf '{"headless_agent":"%s"}\n' "$owner" >"$provider_project/.llm-wiki/config.json"
+  if [ "$owner" = opencode ]; then
+    printf '{"headless_agent":"%s","headless_model":"opencode-go/deepseek-v4.1-flash"}\n' "$owner" >"$provider_project/.llm-wiki/config.json"
+  else
+    printf '{"headless_agent":"%s"}\n' "$owner" >"$provider_project/.llm-wiki/config.json"
+  fi
   git -C "$provider_project" check-ignore -q .llm-wiki/config.json
   printf '# trigger\n' >"$provider_project/docs/guide.md"
   git -C "$provider_project" commit -qam "docs: trigger $owner refresh"
@@ -210,6 +214,7 @@ for owner in codex claude pi; do
   LLM_WIKI_CODEX_TIMEOUT=5 \
   LLM_WIKI_CLAUDE_TIMEOUT=5 \
   LLM_WIKI_PI_TIMEOUT=5 \
+  LLM_WIKI_OPENCODE_TIMEOUT=5 \
   LLM_WIKI_LOCK_WAIT_SECONDS=5 \
   bash "$provider_project/.llm-wiki/post-commit-refresh.sh"
 
@@ -253,6 +258,12 @@ for owner in codex claude pi; do
       grep -Fxq -- --no-session "$provider_run_dir/pi.args"
       test "$(arg_value "$provider_run_dir/pi.args" --tools)" = 'read,bash,edit,write,grep,find,ls'
       test "$(cat "$provider_run_dir/pi.pwd")" = "$provider_refresh"
+      ;;
+    opencode)
+      test "$(sed -n '1p' "$provider_run_dir/opencode.args")" = run
+      grep -Fxq -- --auto "$provider_run_dir/opencode.args"
+      test "$(arg_value "$provider_run_dir/opencode.args" --model)" = 'opencode-go/deepseek-v4.1-flash'
+      test "$(cat "$provider_run_dir/opencode.pwd")" = "$provider_refresh"
       ;;
   esac
 

@@ -58,12 +58,13 @@ the user explicitly asks to update or upgrade the project-local structure.
 - Classify `AGENTS.md` and `CLAUDE.md` context as `managed present`, `unmanaged wiki section only`, `missing`, or `unknown`.
 - Report Pi context from `AGENTS.md`; do not require `.pi/SYSTEM.md` or `.pi/APPEND_SYSTEM.md`.
 - Report whether Claude SessionStart context appears configured when `.claude/settings.json` exists.
-- Classify each automation surface as `codex`, `claude`, `pi`, `mixed`, `missing`, `mismatch`, or `unknown`.
+- Classify each automation surface as `codex`, `claude`, `pi`, `opencode`, `mixed`, `missing`, `mismatch`, or `unknown`.
 - For non-canonical legacy scheduler and post-commit scripts, ownership is clean
   only when the configured owner command is present and the non-owner commands
   are absent.
   `codex` means `codex exec` alone is present; `claude` means `claude -p` alone
-  is present; and `pi` means `pi -p` or `pi --print` alone is present. More than
+  is present; `pi` means `pi -p` or `pi --print` alone is present; and
+  `opencode` means `opencode run` alone is present. More than
   one owner command is `mixed`; exactly one command for a different configured
   owner is `mismatch`.
 - The canonical scheduled template contains no provider command. Resolve
@@ -74,11 +75,11 @@ the user explicitly asks to update or upgrade the project-local structure.
   upgrade check's `upgrade available` result rather than treating the absence of
   provider command tokens as a missing owner.
 - The canonical post-commit template is different by design: it contains all
-  three provider commands behind a runtime `headless_agent` dispatcher. Resolve
+  provider commands behind a runtime `headless_agent` dispatcher. Resolve
   `../../templates/post-commit-refresh.sh` relative to this SKILL.md. When the
   project copy is byte-for-byte equal to that bundled template, classify its
-  owner from a validated `.llm-wiki/config.json` value (`codex`, `claude`, or
-  `pi`), not by scanning provider command tokens. An absent or unsupported
+  owner from a validated `.llm-wiki/config.json` value (`codex`, `claude`, `pi`,
+  or `opencode`), not by scanning provider command tokens. An absent or unsupported
   configured owner is `unknown`. Use the command-token rules only for a
   non-canonical legacy post-commit script.
 - The managed hook should invoke the canonical runner under the shared Git

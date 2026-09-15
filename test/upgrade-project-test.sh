@@ -605,13 +605,14 @@ git -C "$canonical_repair" worktree remove --force "$canonical_repair_linked"
 # Missing config is recoverable when legacy managed scripts or the latest valid
 # historical config identify one unambiguous owner. Check mode reports the
 # migration without creating config.
-for owner in codex claude pi; do
+for owner in codex claude pi opencode; do
   legacy="$tmp/legacy-$owner"
   prepare_fixture "$legacy" no
   case "$owner" in
     codex) printf '#!/usr/bin/env bash\ncodex exec -C . refresh\n' >"$legacy/.llm-wiki/refresh-wiki.sh" ;;
     claude) printf '#!/usr/bin/env bash\nclaude -p refresh\n' >"$legacy/.llm-wiki/refresh-wiki.sh" ;;
     pi) printf '#!/usr/bin/env bash\npi --print refresh\n' >"$legacy/.llm-wiki/refresh-wiki.sh" ;;
+    opencode) printf '#!/usr/bin/env bash\nopencode run --auto refresh\n' >"$legacy/.llm-wiki/refresh-wiki.sh" ;;
   esac
   chmod +x "$legacy/.llm-wiki/refresh-wiki.sh"
   state_before="$(fixture_state "$legacy")"
