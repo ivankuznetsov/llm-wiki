@@ -168,6 +168,7 @@ Only one agent owns scheduled refresh automation and post-commit wiki maintenanc
 - Codex headless automation uses `codex exec -C <managed-refresh-worktree> ...`.
 - Pi headless automation uses `pi -p --no-session --tools read,bash,edit,write,grep,find,ls ...` from the managed refresh worktree.
 - OpenCode headless automation uses `opencode run --auto [--model <headless_model>] ...` from the managed refresh worktree.
+- Per-project model selection: optional `headless_model` and `headless_model_effort` in `.llm-wiki/config.json` are passed to the configured provider (Codex `-m` and `-c model_reasoning_effort`, Claude Code `--model`, OpenCode `--model` and `--variant`). The file is local, so every user configures their own provider/model.
 - All automation paths search the project wiki and any detected main cross-project wiki.
 - One repository owns one managed timer, even when it has many linked
   worktrees. The Linux service serializes provider work machine-wide, caps it
