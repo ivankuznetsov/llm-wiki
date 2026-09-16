@@ -133,8 +133,10 @@ Config shape:
 
 ```json
 {
-  "headless_agent": "<claude-or-codex-or-pi>",
-  "context_agents": ["claude", "codex", "pi"],
+  "headless_agent": "<claude-or-codex-or-pi-or-opencode>",
+  "headless_model": "<optional-provider-model>",
+  "headless_model_effort": "<optional-provider-reasoning-effort>",
+  "context_agents": ["claude", "codex", "pi", "opencode"],
   "main_wiki_path": "<detected-or-provided-main-wiki-path>",
   "created_by": "<current-tool>"
 }
@@ -142,12 +144,13 @@ Config shape:
 
 Rules:
 
-- `context_agents` is the supported context list and should include `claude`, `codex`, and `pi`.
+- `context_agents` is the supported context list and should include `claude`, `codex`, `pi`, and `opencode` (`opencode` reads `AGENTS.md`/`CLAUDE.md`).
+- `headless_model` and `headless_model_effort` are optional and provider-specific: Codex receives `-m <model>` and `-c model_reasoning_effort=<effort>` (for example `gpt-5.6-luna` + `max`), Claude Code `--model <model>` (for example `sonnet`), OpenCode `--model <provider/model>` and `--variant <effort>`. Pi ignores both and uses its own default model. Each project's `.llm-wiki/config.json` is local (gitignored), so every user configures their own provider and model.
 - If `.llm-wiki/config.json` is missing, first check for legacy automation from older `llm-wiki` versions before treating this as a first bootstrap.
-- Infer legacy ownership by searching `.llm-wiki/refresh-wiki.sh`, `.llm-wiki/post-commit-refresh.sh`, `.git/hooks/post-commit`, known `llm-wiki-<project-slug>` systemd or launchd scheduler files, and existing cron entries for `codex exec`, `claude -p`, `pi -p`, or `pi --print`.
+- Infer legacy ownership by searching `.llm-wiki/refresh-wiki.sh`, `.llm-wiki/post-commit-refresh.sh`, `.git/hooks/post-commit`, known `llm-wiki-<project-slug>` systemd or launchd scheduler files, and existing cron entries for `codex exec`, `claude -p`, `pi -p`, `pi --print`, or `opencode run`.
 - If exactly one legacy owner is found, preserve it as `headless_agent` and record it in `.llm-wiki/config.json`.
 - If more than one owner command is found, or no owner can be inferred from existing automation, ask the user which agent should own headless maintenance before installing or rewriting automation.
-- On true first bootstrap with no existing automation, set `headless_agent` to the current tool: `claude` for Claude Code, `codex` for Codex, or `pi` for Pi.
+- On true first bootstrap with no existing automation, set `headless_agent` to the current tool: `claude` for Claude Code, `codex` for Codex, `pi` for Pi, or `opencode` for OpenCode.
 - On later bootstrap runs, preserve the existing `headless_agent` unless the user explicitly asks to switch it.
 - If the current tool differs from `headless_agent`, still update wiki context for the current tool, but do not change scheduler or post-commit ownership.
 - Scheduled refresh and post-commit refresh must use only `headless_agent`.
@@ -229,6 +232,11 @@ Pi context:
 - Do not create `.pi/SYSTEM.md` because it replaces Pi's default system prompt.
 - Do not create `.pi/APPEND_SYSTEM.md` by default. Use `AGENTS.md` unless the user explicitly asks for Pi-specific system prompt customization.
 
+OpenCode context:
+
+- Ensure `AGENTS.md` contains the wiki section from Step 5; OpenCode loads `AGENTS.md`/`CLAUDE.md` project context.
+- Do not create OpenCode-specific system prompt overrides; use the shared managed block.
+
 Always ensure scheduled wiki refresh automation exists for the configured `headless_agent`. Do not ask whether to add it.
 
 If the current tool is not the configured `headless_agent`, update session context for the current tool and validate/report the existing automation owner. Do not rewrite scheduler or post-commit ownership unless automation is missing, unsafe, or the user asks to repair or switch ownership.
@@ -246,11 +254,11 @@ closed with upgrade guidance instead of being probed by execution.
 
 `--drain` must never infer or enqueue the scheduler checkout's `HEAD`. With no
 queued sources it exits before preparing a worktree or launching Codex, Claude
-Code, or Pi. With an open refresh circuit it retains the queue and launches no
+Code, Pi, or OpenCode. With an open refresh circuit it retains the queue and launches no
 provider. When work is queued and the circuit is closed, it uses the same lock,
 limits, disposable `llm-wiki/refresh` worktree, validation, and receipts as the
-post-commit path. Never restore a direct `codex exec`, `claude -p`, or `pi -p`
-scheduled writer.
+post-commit path. Never restore a direct `codex exec`, `claude -p`, `pi -p`, or
+`opencode run` scheduled writer.
 
 Install the best available scheduler without prompting:
 
@@ -344,11 +352,13 @@ The post-commit script detects relevant changed files and coalesces them into on
   architecture coverage for `app/`, `src/`, `lib/`, `test/`, `tests/`, `spec/`,
   `templates/`, and `config/` changes.
 
-For `headless_agent: "codex"`, the runtime dispatcher must use `codex exec -C "$refresh_root" "$prompt"` and never use `claude -p` or `pi -p`.
+For `headless_agent: "codex"`, the runtime dispatcher must use `codex exec [-m "<headless_model>"] [-c "model_reasoning_effort=<headless_model_effort>"] -C "$refresh_root" "$prompt"` and never use `claude -p` or `pi -p`.
 
-For `headless_agent: "claude"`, the runtime dispatcher must use `claude -p "$prompt" --allowedTools "Bash,Read,Edit,Write" --add-dir "$refresh_root" --max-budget-usd 0.50` from the managed worktree and never use `codex exec` or `pi -p`.
+For `headless_agent: "claude"`, the runtime dispatcher must use `claude -p "$prompt" --allowedTools "Bash,Read,Edit,Write" [--model "<headless_model>"] --add-dir "$refresh_root" --max-budget-usd 0.50` from the managed worktree and never use `codex exec` or `pi -p`.
 
 For `headless_agent: "pi"`, the runtime dispatcher must use `pi -p --no-session --tools read,bash,edit,write,grep,find,ls "$prompt"` from the managed worktree and never use `claude -p` or `codex exec`.
+
+For `headless_agent: "opencode"`, the runtime dispatcher must use `opencode run --auto [--model "<headless_model>"] [--variant "<headless_model_effort>"] "$prompt"` from the managed worktree and never use `codex exec`, `claude -p`, or `pi -p`. `headless_model` is the optional `provider/model` value from `.llm-wiki/config.json`.
 
 After a queued batch succeeds, run bounded `qmd update` and `qmd embed` from the managed refresh worktree with their cache outside user checkouts, then create `<wikis-root>/.sync-needed/<project-name>` when a supported sync directory exists. Failed batches retain their queue and do not index discarded work.
 

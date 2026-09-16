@@ -791,30 +791,51 @@ wiki_only_changes() {
 
 run_refresh_agent() {
   local prompt="$1"
-  local headless_agent timeout_seconds owner_config
+  local headless_agent headless_model headless_model_effort timeout_seconds owner_config
   owner_config="$canonical_config"
   [ -f "$owner_config" ] || owner_config="$committing_tree/.llm-wiki/config.json"
   headless_agent="$(
     sed -nE 's/.*"headless_agent"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' \
       "$owner_config" 2>/dev/null | head -n 1 || true
   )"
+  headless_model="$(
+    sed -nE 's/.*"headless_model"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' \
+      "$owner_config" 2>/dev/null | head -n 1 || true
+  )"
+  headless_model_effort="$(
+    sed -nE 's/.*"headless_model_effort"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' \
+      "$owner_config" 2>/dev/null | head -n 1 || true
+  )"
   case "$headless_agent" in
     codex)
       local add_dir_args=( --add-dir "$LLM_WIKI_QMD_CACHE_DIR" )
+      local codex_model_args=()
+      [ -n "$headless_model" ] && codex_model_args+=( -m "$headless_model" )
+      [ -n "$headless_model_effort" ] && codex_model_args+=( -c "model_reasoning_effort=$headless_model_effort" )
       run_with_timeout "${LLM_WIKI_CODEX_TIMEOUT:-1800}" \
-        codex exec "${add_dir_args[@]}" -C "$refresh_root" "$prompt" >>"$log_file" 2>&1
+        codex exec "${add_dir_args[@]}" "${codex_model_args[@]}" -C "$refresh_root" "$prompt" >>"$log_file" 2>&1
       ;;
     claude)
+      local claude_model_args=()
+      [ -n "$headless_model" ] && claude_model_args+=( --model "$headless_model" )
       timeout_seconds="${LLM_WIKI_CLAUDE_TIMEOUT:-1800}"
       (cd "$refresh_root" && run_with_timeout "$timeout_seconds" \
         claude -p "$prompt" --allowedTools "Bash,Read,Edit,Write" \
-        --add-dir "$refresh_root" --max-budget-usd 0.50) >>"$log_file" 2>&1
+        --add-dir "$refresh_root" --max-budget-usd 0.50 "${claude_model_args[@]}") >>"$log_file" 2>&1
       ;;
     pi)
       timeout_seconds="${LLM_WIKI_PI_TIMEOUT:-1800}"
       (cd "$refresh_root" && run_with_timeout "$timeout_seconds" \
         pi -p --no-session --tools read,bash,edit,write,grep,find,ls \
         "$prompt") >>"$log_file" 2>&1
+      ;;
+    opencode)
+      timeout_seconds="${LLM_WIKI_OPENCODE_TIMEOUT:-1800}"
+      local model_args=()
+      [ -n "$headless_model" ] && model_args+=( --model "$headless_model" )
+      [ -n "$headless_model_effort" ] && model_args+=( --variant "$headless_model_effort" )
+      (cd "$refresh_root" && run_with_timeout "$timeout_seconds" \
+        opencode run --auto "${model_args[@]}" "$prompt") >>"$log_file" 2>&1
       ;;
     *)
       log_line "ERROR: unsupported or missing headless_agent in .llm-wiki/config.json"

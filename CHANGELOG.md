@@ -4,6 +4,31 @@ All notable changes to **llm-wiki** are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.21] - 2026-09-16
+
+### Added
+
+- **Per-provider headless model selection.** `.llm-wiki/config.json` now accepts
+  optional `headless_model` and `headless_model_effort`, passed by the runner as
+  Codex `-m <model>` / `-c model_reasoning_effort=<effort>`, Claude Code
+  `--model <model>`, and OpenCode `--model <provider/model>` /
+  `--variant <effort>`. Pi keeps its own default model. The config file is local
+  to each checkout, so every user chooses their own provider and model (for
+  example `gpt-5.6-luna` + `max` for Codex, `sonnet` for Claude Code,
+  `opencode-go/deepseek-v4.1-flash` for OpenCode).
+
+## [0.1.20] - 2026-09-15
+
+### Added
+
+- **OpenCode headless provider.** `headless_agent: "opencode"` dispatches
+  `opencode run --auto [--model <headless_model>]` from the managed refresh
+  worktree; the optional `headless_model` (for example
+  `opencode-go/deepseek-v4.1-flash`) selects the provider model. Project context
+  is delivered through `AGENTS.md`/`CLAUDE.md`, legacy owner inference accepts
+  `opencode run`, and upgrade/status classify the provider alongside
+  codex/claude/pi.
+
 ## [0.1.19] - 2026-07-22
 
 ### Security

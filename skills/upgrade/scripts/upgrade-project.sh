@@ -58,7 +58,7 @@ if [ -f "$shared_config_path" ]; then
       "$shared_config_path" | head -n 1
   )"
   case "$shared_headless_agent" in
-    codex|claude|pi) ;;
+    codex|claude|pi|opencode) ;;
     *)
       printf 'llm-wiki: unsupported or missing headless_agent in shared Git config: %s\n' \
         "$shared_config_path" >&2
@@ -69,7 +69,7 @@ fi
 
 infer_legacy_owner() {
   local file historical_commit historical_owner="" candidate_owner owners=()
-  local codex_found=0 claude_found=0 pi_found=0
+  local codex_found=0 claude_found=0 pi_found=0 opencode_found=0
   local legacy_scripts=(
     "$root/.llm-wiki/refresh-wiki.sh"
     "$root/.llm-wiki/post-commit-refresh.sh"
@@ -86,6 +86,7 @@ infer_legacy_owner() {
     grep -Eq '(^|[^[:alnum:]_])codex[[:space:]]+exec([[:space:]]|$)' "$file" && codex_found=1
     grep -Eq '(^|[^[:alnum:]_])claude[[:space:]]+-p([[:space:]]|$)' "$file" && claude_found=1
     grep -Eq '(^|[^[:alnum:]_])pi[[:space:]]+(-p|--print)([[:space:]]|$)' "$file" && pi_found=1
+    grep -Eq '(^|[^[:alnum:]_])opencode[[:space:]]+run([[:space:]]|$)' "$file" && opencode_found=1
   done
 
   while IFS= read -r historical_commit; do
@@ -96,7 +97,7 @@ infer_legacy_owner() {
         head -n 1
     )"
     case "$candidate_owner" in
-      codex|claude|pi)
+      codex|claude|pi|opencode)
         historical_owner="$candidate_owner"
         break
         ;;
@@ -110,6 +111,7 @@ infer_legacy_owner() {
       codex) codex_found=1 ;;
       claude) claude_found=1 ;;
       pi) pi_found=1 ;;
+      opencode) opencode_found=1 ;;
     esac
   else
     # A checkout may sit on a defensive branch that predates bootstrap. Fall
@@ -125,6 +127,7 @@ infer_legacy_owner() {
         codex) codex_found=1 ;;
         claude) claude_found=1 ;;
         pi) pi_found=1 ;;
+        opencode) opencode_found=1 ;;
       esac
     done < <(
       git -C "$root" log --all --diff-filter=AM --format=%H -- \
@@ -135,9 +138,10 @@ infer_legacy_owner() {
   [ "$codex_found" -eq 0 ] || owners+=(codex)
   [ "$claude_found" -eq 0 ] || owners+=(claude)
   [ "$pi_found" -eq 0 ] || owners+=(pi)
+  [ "$opencode_found" -eq 0 ] || owners+=(opencode)
   if [ "${#owners[@]}" -ne 1 ]; then
     if [ "${#owners[@]}" -eq 0 ]; then
-      printf 'llm-wiki: cannot create .llm-wiki/config.json: no headless owner was found in legacy scripts or config history; restore the config or choose codex, claude, or pi explicitly\n' >&2
+      printf 'llm-wiki: cannot create .llm-wiki/config.json: no headless owner was found in legacy scripts or config history; restore the config or choose codex, claude, pi, or opencode explicitly\n' >&2
     else
       printf 'llm-wiki: cannot create .llm-wiki/config.json: multiple headless owners were found in legacy .llm-wiki scripts (%s); remove the ambiguity or create the config explicitly\n' "${owners[*]}" >&2
     fi
@@ -152,7 +156,7 @@ if [ -f "$config_path" ]; then
       "$config_path" | head -n 1
   )"
   case "$headless_agent" in
-    codex|claude|pi) ;;
+    codex|claude|pi|opencode) ;;
     *)
       printf 'llm-wiki: unsupported or missing headless_agent in .llm-wiki/config.json\n' >&2
       exit 1
